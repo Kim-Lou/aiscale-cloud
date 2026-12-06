@@ -27,7 +27,7 @@ const english={
  '设备管理':'Devices','扫码管理':'QR codes','刷卡管理':'Cards','用户管理':'Users','称重历史':'Records',
  '来源':'Source','入库详情':'Record details','数据库记录加载失败':'Could not load records','重新加载':'Retry','暂无记录':'No records yet','关闭':'Close',
  '记录编号':'Record ID','事件编号':'Event ID','称重照片':'Weighing photo','设备编码':'Device ID','人员':'Operator',
- '凭证':'Credential','最近心跳':'Last heartbeat','已配置':'Configured','已停用':'Disabled','尚无心跳':'No heartbeat yet',
+ '凭证':'Credential','连接状态':'Connection','在线':'Online','离线':'Offline','从未上线':'Never online','最近心跳':'Last heartbeat','已配置':'Configured','已停用':'Disabled','尚无心跳':'No heartbeat yet',
  '管理接口尚未接入':'Management API is not connected yet.','查询条件':'Filters','开始时间':'Start time',
  '结束时间（不含）':'End time (exclusive)','查询':'Search','结束时间须晚于开始时间':'End time must be later than start time.',
  '称重时间':'Weighed at','开始时间（浏览器时区）':'Start (browser time)','结束时间（浏览器时区，不含）':'End (browser time, exclusive)','重量（kg）':'Weight (kg)','没有符合条件的记录':'No matching records',
@@ -122,13 +122,15 @@ async function listRows(){
   }
   if(current===0&&viewer.admin)deviceRows=rows;
   if(current===3)userRows=rows;
-  const heads=current===0?['设备','归属站点','凭证','最近心跳']:current===3?['用户','归属站点']:['卡号','人员姓名'];
-  const values=rows.map(r=>current===0?[r.id,r.name||'—',r.station_name,t(r.pairing_expires_at?'待配对':r.enabled?'已配置':'已停用'),r.last_seen_at?new Date(r.last_seen_at).toLocaleString(locale):t('尚无心跳')]:current===3?[r.id,r.name,r.admin?t('全局管理员'):r.station_names.join(', ')||t('待分配站点')]:[r.code,r.person]);
+  const heads=current===0?['设备','归属站点','凭证','最近心跳','连接状态']:current===3?['用户','归属站点']:['卡号','人员姓名'];
+  const values=rows.map(r=>current===0?[r.id,r.name||'—',r.station_name,t(r.pairing_expires_at?'待配对':r.enabled?'已配置':'已停用'),r.last_seen_at?new Date(r.last_seen_at).toLocaleString(locale):t('尚无心跳'),r.connection_status]:current===3?[r.id,r.name,r.admin?t('全局管理员'):r.station_names.join(', ')||t('待分配站点')]:[r.code,r.person]);
   const rowAction=current===0&&viewer.admin?'编辑设备':current===3?'重置密码':'';
   if(rowAction)heads.push('操作');
-  const displayed=values.filter(row=>row.some(v=>String(v).toLowerCase().includes(q))).map(row=>{
+  const connectionLabels={online:'在线',offline:'离线',never:'从未上线'};
+  const displayed=values.filter(row=>row.some(v=>String(v).toLowerCase().includes(q))||
+    (current===0&&t(connectionLabels[row[5]]).toLowerCase().includes(q))).map(row=>{
     const cells=[identityCell(row[1],row[0]),esc(row[2])];
-    if(current===0)cells.push(statusLabel(row[3]===t('待配对')?'待配对':row[3]===t('已配置')?'已配置':'已停用',row[3]===t('已配置')),esc(row[4]));
+    if(current===0)cells.push(statusLabel(row[3]===t('待配对')?'待配对':row[3]===t('已配置')?'已配置':'已停用',row[3]===t('已配置')),esc(row[4]),statusLabel(connectionLabels[row[5]],row[5]==='online'));
     if(current===3)cells.push('<div class="qr-actions"><button data-editor="rename" data-id="'+esc(row[0])+'" data-name="'+esc(row[1])+'">'+t('编辑姓名')+'</button><button data-editor="sites" data-id="'+esc(row[0])+'">'+t('分配站点')+'</button><button data-editor="edit" data-id="'+esc(row[0])+'">'+t('重置密码')+'</button></div>');
     else if(rowAction)cells.push('<button data-editor="edit" data-id="'+esc(row[0])+'">'+t(rowAction)+'</button> <button data-delete-device="'+esc(row[0])+'">'+t('删除设备')+'</button>');
     return cells;
@@ -549,4 +551,7 @@ languagePicker.onclick=event=>{
  };
  window.addEventListener('hashchange',render);
  loadSession().catch(()=>{render();notice.textContent=t('数据库记录加载失败');});
+ window.setInterval(()=>{
+   if(viewer&&page===0&&!document.hidden&&!location.hash.startsWith('#login')&&document.querySelector('#search'))listRows();
+ },30000);
 </script></html>

@@ -6,6 +6,12 @@ const lists = {
   stations: "SELECT id, COALESCE(NULLIF(name, ''), id) AS name, address, manager, contact, owner_user_id, (SELECT name FROM platform_users WHERE id=owner_user_id) AS owner_name FROM stations ORDER BY name,id",
   devices: `SELECT d.id,d.name,d.enabled,d.last_seen_at,d.key_activated_at,d.station_id,
     (SELECT COALESCE(NULLIF(s.name, ''), s.id) FROM stations s WHERE s.id=d.station_id) AS station_name,
+    CASE
+      WHEN NOT d.enabled THEN 'offline'
+      WHEN d.last_seen_at IS NULL THEN 'never'
+      WHEN d.last_seen_at <= statement_timestamp() - interval '5 minutes' THEN 'offline'
+      ELSE 'online'
+    END AS connection_status,
     (SELECT expires_at FROM device_pairings WHERE device_id=d.id AND expires_at>clock_timestamp()) AS pairing_expires_at
     FROM devices d WHERE d.deleted_at IS NULL AND ($1::text IS NULL OR EXISTS(SELECT 1 FROM site_device_access x WHERE x.device_id=d.id AND x.user_id=$1)) ORDER BY d.id`,
   users: `SELECT u.id,u.name,u.admin,

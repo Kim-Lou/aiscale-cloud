@@ -63,7 +63,20 @@ test('device pairing, credential revocation and a new device enrollment at anoth
     const activated = await activate(old);
     assert.equal(activated.status, 200);
     assert.deepEqual(await (await activate(old)).json(), await activated.json());
+    const connectionStatus = async () => {
+      const response = await fetch(origin + '/manage/devices', { headers: { cookie } });
+      assert.equal(response.status, 200);
+      return (await response.json()).rows.find(device => device.id === device_id).connection_status;
+    };
+    assert.equal(await connectionStatus(), 'never');
     assert.equal((await heartbeat(old)).status, 200);
+    assert.equal(await connectionStatus(), 'online');
+    await db.query("UPDATE devices SET last_seen_at=clock_timestamp()-interval '4 minutes 59 seconds' WHERE id=$1", [device_id]);
+    assert.equal(await connectionStatus(), 'online');
+    await db.query("UPDATE devices SET last_seen_at=clock_timestamp()-interval '5 minutes' WHERE id=$1", [device_id]);
+    assert.equal(await connectionStatus(), 'offline');
+    assert.equal((await heartbeat(old)).status, 200);
+    assert.equal(await connectionStatus(), 'online');
     assert.equal((await db.query('SELECT user_id FROM site_device_access WHERE device_id=$1', [device_id])).rows[0].user_id, 'admin');
 
     const replacement = await issue();
