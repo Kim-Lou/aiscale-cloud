@@ -109,3 +109,16 @@ weight_g 为传感器毛重。在 [桶型配置字典](../config/bin-types.js) �
 先执行 `npm run migrate`，再启动服务。新称重记录、实拍图及 classification_jobs 任务同事务提交。云平台启动一个 CPU 子进程，使用 sofeware/model/.venv/bin/python（可用 AISCALE_CLASSIFIER_PYTHON 指定），依赖 torch、torchvision、Pillow、scikit-learn 和 psycopg[binary]。模型架构对应 warlockor/trasn_classifier 提交 03f218a。
 
 把来自受信任训练环境的正式 best_trash_classifier.pth 放入 sofeware/model/，也可通过 AISCALE_CLASSIFIER_WEIGHTS 指定。训练检查点含序列化的 sklearn 对象，仅通过本地管理路径配置。工作进程每五秒检查文件变化；权重未提供或不兼容时显示“模型未就绪”，任务保留。识别采用 224×224 RGB 实拍图和以 kg 为单位的毛重，按训练集统计量归一化。分类结果、权重 SHA-256 和人工纠正记录分别保存；已填写字段优先。预测皮重大于毛重时仅记录桶容量，净重留空。旧历史不自动回填。单张推理异常最多尝试三次，服务重启可继续未完成的任务。
+
+
+### Edge 设备配对
+
+迁移 013 增加待激活凭证和设备撤销记录。先在独立测试库执行迁移，再发布应用。已在役设备的 Key 可继续使用，直到管理员删除设备或 Edge 激活替换 Key。升级前签发但尚未兑换的配对码建议重新签发。
+
+管理员在设备管理选择「配对设备」，填写设备编号、名称、站点和最大毛重，选择已设置密码的归属账号。一次性配对码只显示在签发结果中，10 分钟内在 Edge 使用。Edge 保存待激活 Key 后提交激活。旧 Key 在激活提交时撤销，设备归属同期生效。删除设备会撤销所有 Key、配对码、账号授权及二维码和卡片的设备关联，历史称重及照片继续保留。
+
+本机双端集成测试使用隔离的 PostgreSQL 实例，以及与本项目同级的 `aiscale-edge` 源码和 Python 3。
+
+```sh
+AISCALE_EDGE_PAIRING_TEST=1 TEST_DATABASE_URL="$DATABASE_URL" npm test
+```

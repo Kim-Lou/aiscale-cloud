@@ -1,4 +1,4 @@
-import { issueDevicePairing } from './device-pairing.js';
+import { deleteDevicePairing, issueDevicePairing } from './device-pairing.js';
 import { correctEvent } from './correct-event.js';
 import { binTareGrams } from '../config/bin-types.js';
 import { wasteTypes } from '../config/waste-types.js';
@@ -45,6 +45,10 @@ export function createPreview(pool, adminOrigin = '') {
     if(!req.url.startsWith('/manage/')&&!req.url.startsWith('/preview/'))return false;
     const user=await session(pool,req);
     if(!user)throw new HttpError(401,'login_required');
+    if (req.url === '/manage/devices/delete') {
+      await deleteDevicePairing(pool, req, reply, user);
+      return true;
+    }
     if (req.url === '/manage/device-pairings') {
       await issueDevicePairing(pool, req, reply, user);
       return true;

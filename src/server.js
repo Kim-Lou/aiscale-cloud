@@ -1,4 +1,4 @@
-import { redeemDevicePairing } from './device-pairing.js';
+import { activateDevicePairing, redeemDevicePairing } from './device-pairing.js';
 import {startClassifier} from './classifier.js';
 import { createServer } from 'node:http';
 import pg from 'pg';
@@ -23,6 +23,10 @@ export function makeServer(pool, { preview = false, adminOrigin = '' } = {}) {
       }
       if (req.method === 'POST' && req.url === '/api/v2/device/pair') {
         await redeemDevicePairing(pool, req, reply);
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/api/v2/device/pair/activate') {
+        await activateDevicePairing(pool, req, reply);
         return;
       }
       const heartbeat = req.url === '/api/v2/device/heartbeat';

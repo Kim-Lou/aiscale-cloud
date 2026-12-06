@@ -2,10 +2,11 @@ import {readPost,passwordHash} from './accounts.js';
 import { HttpError } from './ingest.js';
 
 const lists = {
-  devices: `SELECT d.id,d.name,d.enabled,d.last_seen_at,
+  devices: `SELECT d.id,d.name,d.enabled,d.last_seen_at,d.key_activated_at,
+    (SELECT expires_at FROM device_pairings WHERE device_id=d.id AND expires_at>clock_timestamp()) AS pairing_expires_at,
     ARRAY(SELECT u.user_id FROM user_devices u WHERE u.device_id=d.id ORDER BY u.user_id) AS owners,
     (SELECT string_agg(p.name, ', ' ORDER BY p.id) FROM user_devices u JOIN platform_users p ON p.id=u.user_id WHERE u.device_id=d.id) AS owner_names
-    FROM devices d WHERE $1::text IS NULL OR EXISTS(SELECT 1 FROM user_devices x WHERE x.device_id=d.id AND x.user_id=$1) ORDER BY d.id`,
+    FROM devices d WHERE d.deleted_at IS NULL AND ($1::text IS NULL OR EXISTS(SELECT 1 FROM user_devices x WHERE x.device_id=d.id AND x.user_id=$1)) ORDER BY d.id`,
   users: `SELECT u.id,u.name,u.admin,coalesce(string_agg(d.device_id, ', ' ORDER BY d.device_id),'') AS devices
           FROM platform_users u LEFT JOIN user_devices d ON d.user_id=u.id GROUP BY u.id ORDER BY u.id`,
   card: "SELECT code,person FROM operator_credentials WHERE kind='card' ORDER BY person,code",
@@ -36,7 +37,7 @@ export async function manage(pool, req, reply,user) {
       const client=await pool.connect();
       try {
         await client.query('BEGIN');
-        result=await client.query('SELECT id FROM devices WHERE id=ANY($1::text[]) ORDER BY id FOR UPDATE',[ids]);
+        result=await client.query('SELECT id FROM devices WHERE id=ANY($1::text[]) AND deleted_at IS NULL ORDER BY id FOR UPDATE',[ids]);
         if(result.rowCount!==ids.length) throw new HttpError(404,'not_found');
         if(data.name!==undefined) await client.query('UPDATE devices SET name=$2 WHERE id=$1',[ids[0],data.name.trim()]);
         await client.query('DELETE FROM user_devices WHERE device_id=ANY($1::text[])',[ids]);

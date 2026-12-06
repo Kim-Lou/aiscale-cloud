@@ -75,9 +75,9 @@ Object.assign(english,{'批量分配':'Assign selected','归属用户':'Owner','
 Object.assign(english,{'请在办公室读卡器上刷卡，也可输入卡号':'Tap the card on the office reader or enter its number','重新读卡':'Read again','该卡号已登记，请在列表中编辑':'This card is already registered. Edit it in the list.'});
 Object.assign(english,{
  '配对设备':'Pair device','站点编号':'Station ID','称重人员编号':'Weighing operator ID','最大毛重（克）':'Maximum gross weight (g)',
- '生成配对码':'Generate pairing code','一次性配对码':'One-time pairing code','有效至':'Expires at',
+ '待配对':'Pairing pending','删除设备':'Delete device','生成配对码':'Generate pairing code','一次性配对码':'One-time pairing code','有效至':'Expires at',
  '在待配对的 Edge 上使用此码。现有设备在新配对成功后停用旧令牌。':'Use this code on the Edge device. For existing devices, successful pairing revokes the old token.',
- '设备站点、最大毛重不匹配，或设备已停用':'Station or weight limit does not match, or the device is disabled',
+ '设备站点或最大毛重不匹配':'Station or weight limit does not match, or the device is disabled',
 });
 const fields=(pairs)=>pairs.map(([k,label])=>input(k,t(label))).join('');
 function management(){
@@ -110,16 +110,16 @@ async function listRows(){
   }
   if(current===0&&viewer.admin){deviceRows=rows;content.querySelector('[data-editor=batch]').disabled=true;}
   const heads=current===0?['设备','归属用户','凭证','最近心跳']:current===3?['用户','已绑定设备']:['卡号','人员姓名'];
-  const values=rows.map(r=>current===0?[r.id,r.name||'—',r.owner_names||t('未分配'),t(r.enabled?'已配置':'已停用'),r.last_seen_at?new Date(r.last_seen_at).toLocaleString(locale):t('尚无心跳')]:current===3?[r.id,r.name,r.admin?t('全局管理员'):r.devices||t('待分配设备')]:[r.code,r.person]);
+  const values=rows.map(r=>current===0?[r.id,r.name||'—',r.owner_names||t('未分配'),t(r.pairing_expires_at?'待配对':r.enabled?'已配置':'已停用'),r.last_seen_at?new Date(r.last_seen_at).toLocaleString(locale):t('尚无心跳')]:current===3?[r.id,r.name,r.admin?t('全局管理员'):r.devices||t('待分配设备')]:[r.code,r.person]);
   const rowAction=current===0&&viewer.admin?'编辑设备':current===3?'重置密码':'';
   if(rowAction)heads.push('操作');
   if(current===0&&viewer.admin)heads.unshift('选择设备');
   const displayed=values.filter(row=>row.some(v=>String(v).toLowerCase().includes(q))).map(row=>{
     const cells=[identityCell(row[1],row[0]),esc(row[2])];
-    if(current===0)cells.push(statusLabel(row[3]===t('已配置')?'已配置':'已停用',row[3]===t('已配置')),esc(row[4]));
+    if(current===0)cells.push(statusLabel(row[3]===t('待配对')?'待配对':row[3]===t('已配置')?'已配置':'已停用',row[3]===t('已配置')),esc(row[4]));
     if(current===0&&viewer.admin)cells.unshift('<input type="checkbox" data-pick value="'+esc(row[0])+'" aria-label="'+t('选择设备')+' '+esc(row[0])+'">');
     if(current===3)cells.push('<div class="qr-actions"><button data-editor="rename" data-id="'+esc(row[0])+'" data-name="'+esc(row[1])+'">'+t('编辑姓名')+'</button><button data-editor="edit" data-id="'+esc(row[0])+'">'+t('重置密码')+'</button></div>');
-    else if(rowAction)cells.push('<button data-editor="edit" data-id="'+esc(row[0])+'">'+t(rowAction)+'</button>');
+    else if(rowAction)cells.push('<button data-editor="edit" data-id="'+esc(row[0])+'">'+t(rowAction)+'</button> <button data-delete-device="'+esc(row[0])+'">'+t('删除设备')+'</button>');
     return cells;
   });
   output.innerHTML=table(heads.map(t),displayed,q);
@@ -288,11 +288,15 @@ async function openEditor(trigger){
  dialog.showModal();
  dialog.querySelector('input:not([readonly]),select').focus();
 }
-function openPairing(){
+async function openPairing(){
+ const response=await api('/manage/users');
+ if(!response.ok)return;
+ const {rows:accounts}=await response.json();
  const dialog=document.createElement('dialog');
  dialog.setAttribute('aria-labelledby','pairing-title');
  dialog.innerHTML='<h2 id="pairing-title">'+t('配对设备')+'</h2><form>'+
-   fields([['device_id','设备编码'],['station_id','站点编号'],['user_id','称重人员编号']])+
+   fields([['device_id','设备编码'],['name','设备名称'],['station_id','站点编号']])+
+   '<label>'+t('归属用户')+'<select name="user_id" required>'+accounts.map(account=>'<option value="'+esc(account.id)+'">'+esc(account.name)+' · '+esc(account.id)+'</option>').join('')+'</select></label>'+
    input('max_weight_g',t('最大毛重（克）'),'number','required min="1" max="2147483647"')+
    '<p>'+t('在待配对的 Edge 上使用此码。现有设备在新配对成功后停用旧令牌。')+'</p>'+
    '<p role="alert"></p><footer><button type="button" data-close>'+t('关闭')+'</button>'+
@@ -314,7 +318,7 @@ function openPairing(){
      const response=await api('/manage/device-pairings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
      if(response.status===401){close();return;}
      if(!response.ok){
-       error.textContent=t(response.status===409?'设备站点、最大毛重不匹配，或设备已停用':response.status===400?'请核对编号':'操作失败');
+       error.textContent=t(response.status===409?'设备站点或最大毛重不匹配':response.status===400?'请核对编号和归属用户':'操作失败');
        return;
      }
      const result=await response.json();
@@ -332,7 +336,16 @@ function openPairing(){
  dialog.showModal();
 }
 content.onclick=async e=>{
- if(e.target.closest('[data-pair-device]')){openPairing();return;}
+ const remove=e.target.closest('[data-delete-device]');
+ if(remove){
+   const device=remove.dataset.deleteDevice;
+   if(confirm(t('删除设备并立即撤销凭证？历史称重记录将保留。')+' '+device)){
+     const response=await api('/manage/devices/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({device_id:device})});
+     if(response.ok)await listRows();else alert(t('操作失败'));
+   }
+   return;
+ }
+ if(e.target.closest('[data-pair-device]')){await openPairing();return;}
  if(e.target.closest('[data-retry]')){await (page===4?historyRows():listRows());return;}
  if(e.target.dataset.qrPreview){
    const row=qrRows.find(r=>r.id===e.target.dataset.qrPreview);
