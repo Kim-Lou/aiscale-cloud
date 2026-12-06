@@ -1,0 +1,488 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AIScale 云平台</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="stylesheet" href="console.css">
+<body><div id="console-shell" hidden><aside><div class="brand"><img class="mark" src="/favicon.svg" alt=""><strong>AIScale 云平台</strong></div><nav id="nav" aria-label="模块导航"></nav><button id="signout" hidden></button></aside><main><header class="page-heading"><div class="heading-title"><h1 id="title"></h1><span id="model-status" role="status" hidden></span></div><div id="language" class="language-switch" role="group" aria-label="语言"><button type="button" data-locale="zh-CN" lang="zh-CN">中文</button><button type="button" data-locale="en" lang="en">English</button></div></header><p role="status" id="notice"></p><div id="content"></div></main></div>
+<div id="auth-shell" hidden>
+  <header class="auth-top"><div class="brand"><img class="mark" src="/favicon.svg" alt=""><strong>AIScale 云平台</strong></div><div id="auth-language"></div></header>
+  <main class="auth-main"><div class="auth-card"><h1 id="auth-title"></h1><div id="auth-fields"></div></div></main>
+</div>
+<script>
+const pages=['设备管理','扫码管理','刷卡管理','用户管理','称重历史'];
+localStorage.removeItem('aiscale-cloud-demo-v1');
+let page=4, viewer=null, setup=false;
+async function loadSession(){
+ const r=await fetch('/auth/status');
+ if(!r.ok)throw Error();
+ const status=await r.json();viewer=status.user;setup=status.setup;page=4;render();
+}
+async function api(url,options){
+ const r=await fetch(url,options);
+ if(r.status===401){viewer=null;render();}
+ return r;
+}
+
+const languagePicker=document.querySelector('#language');
+let locale=localStorage.getItem('aiscale-cloud-language')==='en'?'en':'zh-CN';
+const english={
+ '设备管理':'Devices','扫码管理':'QR codes','刷卡管理':'Cards','用户管理':'Users','称重历史':'Records',
+ '来源':'Source','入库详情':'Record details','数据库记录加载失败':'Could not load records','重新加载':'Retry','暂无记录':'No records yet','关闭':'Close',
+ '记录编号':'Record ID','事件编号':'Event ID','称重照片':'Weighing photo','设备编码':'Device ID','人员':'Operator',
+ '凭证':'Credential','最近心跳':'Last heartbeat','已配置':'Configured','已停用':'Disabled','尚无心跳':'No heartbeat yet',
+ '管理接口尚未接入':'Management API is not connected yet.','查询条件':'Filters','开始时间':'Start time',
+ '结束时间（不含）':'End time (exclusive)','查询':'Search','结束时间须晚于开始时间':'End time must be later than start time.',
+ '称重时间':'Weighed at','开始时间（浏览器时区）':'Start (browser time)','结束时间（浏览器时区，不含）':'End (browser time, exclusive)','重量（kg）':'Weight (kg)','没有符合条件的记录':'No matching records',
+ 'AIScale 云平台':'AIScale Cloud','模块导航':'Modules','语言':'Language'
+};
+Object.assign(english,{'初始化全局管理员':'Set up administrator','账户':'Account','密码':'Password','新密码（至少12个字符）':'New password (at least 12 characters)','登录':'Sign in','退出登录':'Sign out','重置密码':'Reset password','全局管理员':'Administrator','待分配设备':'Awaiting assignment','账户或密码错误':'Invalid account or password','请先由管理员分配设备':'Ask your administrator to assign a device first','请求过于频繁':'Too many requests','请选择秤':'Select a scale','使用人':'Operator'});
+english['账户仅限英文字母和数字']='Account must contain only English letters and digits';
+english['格式错误：只能输入 A–Z、a–z 或 0–9']='Invalid format: use only A–Z, a–z or 0–9';
+Object.assign(english,{'毛重（kg）':'Gross (kg)','皮重（kg）':'Tare (kg)','净重（kg）':'Net (kg)','实拍图':'Photo','查看实拍图':'View photo','待识别':'Pending recognition','待录入皮重':'Tare required','桶型':'Bin type','垃圾类型':'Waste type'});
+const t=value=>locale==='en'?(english[value]??value):value;
+const esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const input=(name,label,type='text',attrs='required')=>'<label>'+label+'<input name="'+name+'" type="'+type+'" '+attrs+'></label>';
+Object.assign(english,{'查看密码':'Show password','隐藏密码':'Hide password'});
+function passwordIcon(visible){
+ const slash=visible?'<path d="M3 3l18 18" stroke="var(--muted)" stroke-width="5"/><path d="M3 3l18 18"/>':'';
+ return '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>'+slash+'</svg>';
+}
+function passwordField(label,attrs){
+ return '<div class="password-field"><label for="account-password">'+label+'</label><div class="password-control">'+
+   '<input id="account-password" name="password" type="password" '+attrs+'>'+
+   '<button type="button" data-password-toggle aria-controls="account-password" aria-label="'+t('查看密码')+'" title="'+t('查看密码')+'">'+passwordIcon(false)+'</button></div></div>';
+}
+const toolbar=(id,controls,submit,action='')=>'<div class="toolbar"><form id="'+id+'" role="search">'+controls+'<div class="filter-actions"><button class="primary">'+t(submit)+'</button><button type="reset" class="quiet-action">'+t('重置')+'</button></div></form>'+action+'</div>';
+const table=(heads,rows,filtered)=>'<section><table><thead><tr>'+heads.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table>'+(!rows.length?'<p class="list-empty" role="status">'+t(filtered?'没有符合条件的记录':'暂无记录')+'</p>':'')+'</section>';
+function listError(output){
+ output.innerHTML='<div class="list-error"><span role="alert">'+t('数据库记录加载失败')+'</span><button type="button" data-retry>'+t('重新加载')+'</button></div>';
+}
+const menuIcons = [
+  '<rect x="3" y="3" width="18" height="14" rx="2"/><path d="M12 17v4m-5 0h10M7 9h3l2-3 2 6 2-3h1"/>',
+  '<path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h3v3h4v4h-4m-3-4v4"/>',
+  '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M6 15h4"/>',
+  '<circle cx="9" cy="8" r="3"/><path d="M2 20v-2a7 7 0 0 1 14 0v2m0-15a3 3 0 0 1 0 6m2 3a5 5 0 0 1 4 5"/>',
+  '<path d="M5 3h14v18l-3-2-4 2-4-2-3 2zM8 8h8m-8 4h8"/>',
+];
+function menuIcon(index) {
+  return '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">' + menuIcons[index] + '</svg>';
+}
+const resources=['devices','qr','card','users'];
+Object.assign(english,{'关键字':'Keyword','筛选':'Filter','重置':'Reset','设备名称':'Device name','修改设备名称':'Rename device','保存':'Save','人员姓名':'Operator name','码值':'QR value','卡号':'Card number','登记':'Register','用户编号':'User ID','姓名':'Name','绑定设备':'Bind device','解除绑定':'Unbind device','已绑定设备':'Assigned devices','新建用户':'Create user','操作成功':'Saved','记录已存在':'Already registered','请核对编号':'Check the identifier','操作失败':'Request failed','设备名称或编码':'Device name or ID'});
+const identityCell=(name,id)=>'<span class="device-name">'+esc(name||'—')+'</span><small class="device-code">'+esc(id)+'</small>';
+const statusLabel=(label,active)=>'<span class="state-label" data-active="'+active+'">'+t(label)+'</span>';
+let deviceRows=[],qrRows=[];
+Object.assign(english,{'编辑姓名':'Edit name','编辑卡片':'Edit card','编辑二维码':'Edit QR code','适用设备':'Assigned devices','设备归属用户':'Device owner','状态':'Status','已启用':'Enabled','已禁用':'Disabled','启用':'Enable','禁用':'Disable','查看图片':'View image','二维码图片':'QR code image','图片加载失败':'Could not load image','下载图片':'Download PNG','至少选择一台设备':'Select at least one device'});
+Object.assign(english,{'批量分配':'Assign selected','归属用户':'Owner','未分配':'Unassigned','编辑设备':'Edit device','选择设备':'Select device','选择归属':'Choose owner'});
+Object.assign(english,{'请在办公室读卡器上刷卡，也可输入卡号':'Tap the card on the office reader or enter its number','重新读卡':'Read again','该卡号已登记，请在列表中编辑':'This card is already registered. Edit it in the list.'});
+Object.assign(english,{
+ '配对设备':'Pair device','站点编号':'Station ID','称重人员编号':'Weighing operator ID','最大毛重（克）':'Maximum gross weight (g)',
+ '生成配对码':'Generate pairing code','一次性配对码':'One-time pairing code','有效至':'Expires at',
+ '在待配对的 Edge 上使用此码。现有设备在新配对成功后停用旧令牌。':'Use this code on the Edge device. For existing devices, successful pairing revokes the old token.',
+ '设备站点、最大毛重不匹配，或设备已停用':'Station or weight limit does not match, or the device is disabled',
+});
+const fields=(pairs)=>pairs.map(([k,label])=>input(k,t(label))).join('');
+function management(){
+ const label=['','登记二维码','登记卡片','新建用户'][page];
+ const action=page===0&&viewer.admin?'<button type="button" data-pair-device class="primary">'+t('配对设备')+'</button><button data-editor="batch" disabled>'+t('批量分配')+'</button>':label?'<button class="primary" data-editor="new">'+t(label)+'</button>':'';
+ content.innerHTML=toolbar('search',input('q',t('关键字'),'search',''),'筛选',action)+'<div id="results" class="management-results"></div>';
+ listRows();
+}
+let listRequest=0;
+async function listRows(){
+ const request=++listRequest, output=document.querySelector('#results'), current=page;
+ const q=document.querySelector('#search [name=q]').value.trim().toLowerCase();
+ try{
+  const response=await api('/manage/'+resources[current]);
+  if(!response.ok)throw Error();
+  const {rows}=await response.json();
+  if(!output.isConnected||request!==listRequest)return;
+  if(current===1||current===2){
+    const card=current===2;
+    qrRows=rows;
+    const displayed=rows.filter(r=>[r.code||'',r.person,...r.devices,...r.device_owners.map(name=>name||t('未分配')),t(r.enabled?'已启用':'已禁用')].some(v=>v.toLowerCase().includes(q))).map(r=>[
+      ...(card?[esc(r.code)]:[]),esc(r.person),r.devices.map(esc).join('<br>')||'—',r.device_owners.map(name=>esc(name||t('未分配'))).join('<br>')||'—',statusLabel(r.enabled?'已启用':'已禁用',r.enabled),
+      '<div class="qr-actions"><button data-editor="qr" data-id="'+esc(r.id)+'">'+t(card?'编辑卡片':'编辑二维码')+'</button>'+
+      '<button data-qr-state="'+esc(r.id)+'">'+t(r.enabled?'禁用':'启用')+'</button>'+
+      (card?'':'<button data-qr-preview="'+esc(r.id)+'">'+t('查看图片')+'</button>'+
+      '<a download href="/manage/qr/'+esc(r.id)+'.png">'+t('下载图片')+'</a>')+'</div>'
+    ]);
+    output.innerHTML=table([...(card?['卡号']:[]),'使用人','适用设备','设备归属用户','状态','操作'].map(t),displayed,q);
+    return;
+  }
+  if(current===0&&viewer.admin){deviceRows=rows;content.querySelector('[data-editor=batch]').disabled=true;}
+  const heads=current===0?['设备','归属用户','凭证','最近心跳']:current===3?['用户','已绑定设备']:['卡号','人员姓名'];
+  const values=rows.map(r=>current===0?[r.id,r.name||'—',r.owner_names||t('未分配'),t(r.enabled?'已配置':'已停用'),r.last_seen_at?new Date(r.last_seen_at).toLocaleString(locale):t('尚无心跳')]:current===3?[r.id,r.name,r.admin?t('全局管理员'):r.devices||t('待分配设备')]:[r.code,r.person]);
+  const rowAction=current===0&&viewer.admin?'编辑设备':current===3?'重置密码':'';
+  if(rowAction)heads.push('操作');
+  if(current===0&&viewer.admin)heads.unshift('选择设备');
+  const displayed=values.filter(row=>row.some(v=>String(v).toLowerCase().includes(q))).map(row=>{
+    const cells=[identityCell(row[1],row[0]),esc(row[2])];
+    if(current===0)cells.push(statusLabel(row[3]===t('已配置')?'已配置':'已停用',row[3]===t('已配置')),esc(row[4]));
+    if(current===0&&viewer.admin)cells.unshift('<input type="checkbox" data-pick value="'+esc(row[0])+'" aria-label="'+t('选择设备')+' '+esc(row[0])+'">');
+    if(current===3)cells.push('<div class="qr-actions"><button data-editor="rename" data-id="'+esc(row[0])+'" data-name="'+esc(row[1])+'">'+t('编辑姓名')+'</button><button data-editor="edit" data-id="'+esc(row[0])+'">'+t('重置密码')+'</button></div>');
+    else if(rowAction)cells.push('<button data-editor="edit" data-id="'+esc(row[0])+'">'+t(rowAction)+'</button>');
+    return cells;
+  });
+  output.innerHTML=table(heads.map(t),displayed,q);
+ }catch{
+   if(output.isConnected&&request===listRequest){
+     const batch=content.querySelector('[data-editor=batch]');
+     if(batch)batch.disabled=true;
+     listError(output);
+   }
+ }
+}
+function render(){
+ document.documentElement.lang=locale;
+ document.title=t('AIScale 云平台');
+ document.querySelectorAll('.brand strong').forEach(el=>el.textContent=document.title);
+ const authView=!viewer||location.hash==='#login';
+ document.querySelector('#console-shell').hidden=authView;
+ document.querySelector('#auth-shell').hidden=!authView;
+ const parent=authView?document.querySelector('#auth-fields'):document.querySelector('#console-shell main');
+ parent.append(notice,content);
+ (authView?document.querySelector('#auth-language'):document.querySelector('.page-heading')).append(languagePicker);
+ nav.setAttribute('aria-label',t('模块导航'));
+ languagePicker.setAttribute('aria-label',t('语言'));
+ languagePicker.querySelectorAll('button').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.locale===locale)));
+ signout.hidden=!viewer;signout.textContent=t('退出登录');
+ if(authView){
+   nav.innerHTML='';const title=t(setup?'初始化全局管理员':'登录');
+   document.querySelector('#auth-title').textContent=title;
+   document.title=title+' · '+t('AIScale 云平台');
+   content.innerHTML='<form id="login">'+input('id',t('账户'),'text','required autocomplete="username" maxlength="128"')+passwordField(t(setup?'新密码（至少12个字符）':'密码'),setup?'required minlength="12" maxlength="128" autocomplete="new-password"':'required autocomplete="current-password"')+'<button class="primary">'+title+'</button></form>';
+   return;
+ }
+ nav.innerHTML=(viewer.admin?[4,0,1,2,3]:[4,0,1]).map(i=>'<button data-page="'+i+'" aria-current="'+(page===i?'page':'false')+'" class="'+(page===i?'active':'')+'">'+menuIcon(i)+t(pages[i])+'</button>').join('');
+ document.querySelector('#title').textContent=t(pages[page]);
+ if(page<4)management();
+ document.querySelector('#model-status').hidden=true;
+ if(page===4){
+   content.innerHTML='<form id="filter" class="history-filters" role="search">'+
+     input('name',t('设备名称或编码'),'search','')+input('person',t('人员姓名'),'search','')+
+     '<fieldset class="range-fields"><legend>'+t('称重时间')+' · '+t('浏览器时区')+'</legend>'+
+     '<input name="start" type="datetime-local" aria-label="'+t('开始时间')+'"><span aria-hidden="true">–</span>'+
+     '<input name="end" type="datetime-local" aria-label="'+t('结束时间（不含）')+'" title="'+t('结束时间（不含）')+'"></fieldset>'+
+     '<div class="filter-actions"><button class="primary">'+t('查询')+'</button><button type="reset" class="quiet-action">'+t('重置')+'</button></div>'+
+     '</form><div id="results" class="history-results"></div>';historyRows();
+ }
+ const filter=document.querySelector('#search,#filter');filter.onreset=()=>queueMicrotask(()=>page===4?historyRows():listRows());
+}
+const corrections=new Map();
+Object.assign(english,{'用户':'User','浏览器时区':'Browser time zone','设备':'Device','模型未就绪':'Model not ready','识别失败':'Recognition failed','纠正':'Correct','纠正称重记录':'Correct weighing record','桶容量':'Bin capacity','皮重大于毛重，请核对桶容量':'Tare exceeds gross weight. Check the bin capacity.','记录已更新，请关闭并刷新':'Record changed. Close and refresh.'});
+let queryNumber = 0;
+function formatWeighedAt(value, offset){
+ const minutes=Number.isInteger(offset)?offset:0;
+ const local=new Date(Date.parse(value)+minutes*60000).toISOString().slice(0,19).replace('T',' ');
+ if(!minutes)return local+' UTC';
+ const absolute=Math.abs(minutes);
+ const pad=n=>String(n).padStart(2,'0');
+ return local+' UTC'+(minutes<0?'-':'+')+pad(Math.floor(absolute/60))+':'+pad(absolute%60);
+}
+async function historyRows(){
+ const query = ++queryNumber;
+ const output = document.querySelector('#results');
+ const f=new FormData(document.querySelector('#filter'));const start=f.get('start'),end=f.get('end');
+ if(start&&end&&start>=end){results.innerHTML='';notice.textContent=t('结束时间须晚于开始时间');return;}
+ let stored = [], failed = false, modelReady=false;
+ try {
+   const params=new URLSearchParams({q:f.get('name').trim(),person:f.get('person').trim()});
+   if(start)params.set('start',new Date(start).toISOString());
+   if(end)params.set('end',new Date(end).toISOString());
+   const response = await api('/preview/events?'+params, {cache:'no-store'});
+   if (!response.ok) throw Error();
+   const data = await response.json();
+   modelReady=data.modelReady;
+   stored = data.records.map(r=>({time:formatWeighedAt(r.weighed_at,r.weighed_offset_minutes),name:r.name||'—',device:r.device_id,person:r.person_name||r.user_id,
+     pending:r.classification_state==='failed'?'识别失败':'待识别',kg:r.weight_g/1000,tare:r.tare_g,net:r.net_g,edit:{bin:r.bin_type,waste:r.waste_type,bins:data.binTypes,types:data.wasteTypes},bin:r.bin_type,waste:data.wasteTypes?.[r.waste_type]?.[locale]||r.waste_type,record:r.record_id}));
+ } catch { failed = true; }
+ if(query!==queryNumber || !output.isConnected)return;
+ corrections.clear();
+ for(const h of stored)corrections.set(h.record,h.edit);
+ const status=document.querySelector('#model-status');
+ status.hidden=failed||modelReady;
+ status.textContent=t('模型未就绪');
+ const rows=stored;
+ if(failed){listError(output);return;}
+ output.innerHTML=table([t('称重时间'),t('设备'),t('人员'),t('桶容量'),t('垃圾类型'),t('毛重（kg）'),t('皮重（kg）'),t('净重（kg）'),t('实拍图'),t('操作')],
+ rows.map(h=>[h.time,identityCell(h.name,h.device),esc(h.person),h.bin?esc(h.bin):t(h.pending),h.waste?esc(h.waste):t(h.pending),h.kg.toFixed(3),h.tare==null?(h.bin?t('待录入皮重'):'—'):'<span title="'+esc(h.bin)+'">'+(h.tare/1000).toFixed(3)+'</span>',h.net==null?'—':(h.net/1000).toFixed(3),
+ '<button class="capture-thumb" data-record="'+esc(h.record)+'" aria-label="'+t('查看实拍图')+'"><img loading="lazy" decoding="async" src="/preview/events/'+encodeURIComponent(h.record)+'/photo" alt="'+t('实拍图')+'"></button>','<button class="quiet-action correct-action" data-correct="'+esc(h.record)+'"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 5 4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15z"/></svg>'+t('纠正')+'</button>']),Array.from(f.values()).some(value=>String(value).trim()));
+
+}
+nav.onclick=e=>{const item=e.target.closest('[data-page]');if(item){page=Number(item.dataset.page);notice.textContent='';render();}};
+Object.assign(english,{'登记二维码':'Register QR code','登记卡片':'Register card','管理绑定':'Manage devices','操作':'Actions','取消':'Cancel'});
+content.oninput=e=>{
+ const field=e.target;
+ if(!field.matches('#create input[name=id]'))return;
+ const invalid=field.validity.patternMismatch;
+ field.setAttribute('aria-invalid',String(invalid));
+ document.getElementById('account-format').textContent=t(invalid?'格式错误：只能输入 A–Z、a–z 或 0–9':'账户仅限英文字母和数字');
+};
+content.onchange=e=>{
+ if(e.target.matches('[data-pick]'))content.querySelector('[data-editor=batch]').disabled=!content.querySelector('[data-pick]:checked');
+};
+async function openEditor(trigger){
+ const device=page===0;
+ const batch=trigger.dataset.editor==='batch';
+ const ids=batch?Array.from(content.querySelectorAll('[data-pick]:checked'),el=>el.value):[trigger.dataset.id];
+ const row=device&&!batch?deviceRows.find(r=>r.id===ids[0]):null;
+ const rename=page===3&&trigger.dataset.editor==='rename';
+ const reset=page===3&&trigger.dataset.editor==='edit';
+ const qr=(page===1||page===2)&&qrRows.find(item=>item.id===trigger.dataset.id);
+ const action=rename?'rename':qr?'update':reset?'reset':device?'edit':page===3?'create':'register';
+ const title=rename?'编辑姓名':qr?(page===2?'编辑卡片':'编辑二维码'):reset?'重置密码':device?(batch?'批量分配':'编辑设备'):['','登记二维码','登记卡片','新建用户'][page];
+ let controls;
+ if(device){
+   trigger.disabled=true;
+   try{
+     const response=await api('/manage/users');
+     if(!response.ok)throw Error();
+     const {rows}=await response.json();
+     if(!trigger.isConnected)return;
+     const owner=row?.owners.length===1?row.owners[0]:null;
+     const choices=rows.filter(u=>!u.admin).map(u=>'<option value="'+esc(u.id)+'" '+(owner===u.id?'selected':'')+'>'+esc(u.name)+' · '+esc(u.id)+'</option>').join('');
+     controls='<p>'+t('设备编码')+'<br><strong>'+ids.map(esc).join(', ')+'</strong></p>'+
+       (row?input('name',t('设备名称'),'text','maxlength="128" value="'+esc(row.name)+'"'):'')+
+       '<label>'+t('归属用户')+'<select required name="owner">'+
+       (batch||row?.owners.length>1?'<option selected disabled value="">'+t('选择归属')+'</option>':'')+
+       '<option value=":none" data-unassigned>'+t('未分配')+'</option>'+choices+'</select></label>';
+   }catch{notice.textContent=t('数据库记录加载失败');return;}
+   finally{trigger.disabled=false;}
+ }else if(rename){
+   controls=input('id',t('账户'),'text','readonly value="'+esc(trigger.dataset.id)+'"')+
+     input('name',t('姓名'),'text','required maxlength="128" value="'+esc(trigger.dataset.name)+'"');
+ }else if(page===3){
+   controls=input('id',t('账户'),'text',reset?'readonly value="'+esc(trigger.dataset.id)+'"':'required autocomplete="off" maxlength="128" pattern="[A-Za-z0-9]+" title="'+t('账户仅限英文字母和数字')+'" aria-describedby="account-format"')+
+     (reset?'':'<small id="account-format" aria-live="polite">'+t('账户仅限英文字母和数字')+'</small>')+
+     (reset?'':input('name',t('姓名')))+passwordField(t('新密码（至少12个字符）'),'required minlength="12" maxlength="128" autocomplete="new-password"');
+ }else if(page===1||page===2){
+   try{
+     const r=await api('/manage/devices');if(!r.ok)throw Error();
+     const {rows}=await r.json();if(!trigger.isConnected)return;
+     controls=(page===2?input('code',t('卡号'),'text',qr?'readonly value="'+esc(qr.code)+'"':'required autocomplete="off" spellcheck="false" maxlength="128" aria-describedby="reader-hint"')+
+       (qr?'':'<div class="reader-help"><small id="reader-hint">'+t('请在办公室读卡器上刷卡，也可输入卡号')+'</small><button type="button" data-reread>'+t('重新读卡')+'</button></div>'):'')+input('person',t('使用人'),'text','required maxlength="128" value="'+esc(qr?qr.person:'')+'"')+
+       '<fieldset class="qr-devices"><legend>'+t('适用设备')+'</legend>'+
+       rows.map(d=>'<label><input type="checkbox" name="devices" value="'+esc(d.id)+'" '+(qr&&qr.devices.includes(d.id)?'checked':'')+'>'+esc(d.name?d.name+' · '+d.id:d.id)+' · '+t('设备归属用户')+' '+esc(d.owner_names||t('未分配'))+'</label>').join('')+'</fieldset>';
+   }catch{notice.textContent=t('数据库记录加载失败');return;}
+ }else{controls=fields([['code','卡号'],['person','人员姓名']]);}
+ const dialog=document.createElement('dialog');
+ dialog.setAttribute('aria-labelledby','editor-title');
+ dialog.innerHTML='<h2 id="editor-title">'+t(title)+'</h2><form id="'+action+'">'+controls+
+   '<p role="alert"></p><footer><button type="button" data-dismiss>'+t('取消')+'</button>'+
+   '<button class="primary">'+t('保存')+'</button></footer></form>';
+ if(qr)dialog.querySelector('form').dataset.qr=qr.id;
+ if(device)dialog.querySelector('form').dataset.ids=JSON.stringify(ids);
+ content.append(dialog);
+ if(page===2&&!qr){
+   const form=dialog.querySelector('form');
+   const code=form.elements.code;
+   code.addEventListener('focus',()=>code.select());
+   code.addEventListener('keydown',event=>{
+     if(event.key!=='Enter')return;
+     event.preventDefault();
+     if(code.value.trim())form.elements.person.focus();
+   });
+   form.querySelector('[data-reread]').onclick=()=>{code.value='';code.focus();};
+ }
+ dialog.querySelector('[data-dismiss]').onclick=()=>dialog.close();
+ dialog.onclose=()=>dialog.remove();
+ dialog.showModal();
+ dialog.querySelector('input:not([readonly]),select').focus();
+}
+function openPairing(){
+ const dialog=document.createElement('dialog');
+ dialog.setAttribute('aria-labelledby','pairing-title');
+ dialog.innerHTML='<h2 id="pairing-title">'+t('配对设备')+'</h2><form>'+
+   fields([['device_id','设备编码'],['station_id','站点编号'],['user_id','称重人员编号']])+
+   input('max_weight_g',t('最大毛重（克）'),'number','required min="1" max="2147483647"')+
+   '<p>'+t('在待配对的 Edge 上使用此码。现有设备在新配对成功后停用旧令牌。')+'</p>'+
+   '<p role="alert"></p><footer><button type="button" data-close>'+t('关闭')+'</button>'+
+   '<button class="primary" type="submit">'+t('生成配对码')+'</button></footer></form>';
+ document.body.append(dialog);
+ dialog.onclose=()=>dialog.remove();
+ const form=dialog.querySelector('form');
+ const close=()=>dialog.close();
+ form.querySelector('[data-close]').onclick=close;
+ form.onsubmit=async event=>{
+   event.preventDefault();
+   const submit=form.querySelector('[type=submit]');
+   const error=form.querySelector('[role=alert]');
+   submit.disabled=true;
+   error.textContent='';
+   const data=Object.fromEntries(new FormData(form));
+   data.max_weight_g=Number(data.max_weight_g);
+   try{
+     const response=await api('/manage/device-pairings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+     if(response.status===401){close();return;}
+     if(!response.ok){
+       error.textContent=t(response.status===409?'设备站点、最大毛重不匹配，或设备已停用':response.status===400?'请核对编号':'操作失败');
+       return;
+     }
+     const result=await response.json();
+     if(!dialog.open)return;
+     form.innerHTML=input('pairing_code',t('一次性配对码'),'text','readonly autocomplete="off" spellcheck="false"')+
+       '<p>'+t('有效至')+' <time></time></p><footer><button type="button" data-close>'+t('关闭')+'</button></footer>';
+     form.onsubmit=event=>event.preventDefault();
+     form.elements.pairing_code.value=result.pairing_code;
+     form.querySelector('time').textContent=new Date(result.expires_at).toLocaleString(locale);
+     form.querySelector('[data-close]').onclick=close;
+     form.elements.pairing_code.select();
+     if(page===0&&viewer?.admin)listRows();
+   }catch{error.textContent=t('操作失败');}finally{submit.disabled=false;}
+ };
+ dialog.showModal();
+}
+content.onclick=async e=>{
+ if(e.target.closest('[data-pair-device]')){openPairing();return;}
+ if(e.target.closest('[data-retry]')){await (page===4?historyRows():listRows());return;}
+ if(e.target.dataset.qrPreview){
+   const row=qrRows.find(r=>r.id===e.target.dataset.qrPreview);
+   if(!row)return;
+   const path='/manage/qr/'+encodeURIComponent(row.id)+'.png';
+   const dialog=document.createElement('dialog');
+   dialog.setAttribute('aria-labelledby','qr-image-title');
+   dialog.className='qr-preview';
+   dialog.innerHTML='<h2 id="qr-image-title">'+t('二维码图片')+'</h2><p>'+esc(row.person)+' · '+t(row.enabled?'已启用':'已禁用')+'</p>'+
+     '<img alt="'+t('二维码图片')+'"><p role="alert"></p><footer><button>'+t('关闭')+'</button><a class="primary" download href="'+path+'">'+t('下载图片')+'</a></footer>';
+   content.append(dialog);
+   dialog.querySelector('button').onclick=()=>dialog.close();
+   dialog.onclose=()=>dialog.remove();
+   dialog.showModal();
+   try{
+     const response=await api(path);
+     if(!response.ok)throw Error();
+     const blob=await response.blob();
+     if(!dialog.open)return;
+     const url=URL.createObjectURL(blob);
+     dialog.querySelector('img').src=url;
+     dialog.addEventListener('close',()=>URL.revokeObjectURL(url),{once:true});
+   }catch{if(dialog.open)dialog.querySelector('[role=alert]').textContent=t('图片加载失败');}
+   return;
+ }
+ const state=e.target.dataset.qrState;
+ if(state){
+   const row=qrRows.find(r=>r.id===state);
+   e.target.disabled=true;
+   try{
+     const response=await api('/manage/'+resources[page],{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'status',id:state,enabled:!row.enabled})});
+     if(!response.ok)throw Error();
+     if((page===1||page===2)&&viewer)await listRows();
+   }catch{notice.textContent=t('操作失败');}finally{e.target.disabled=false;}
+   return;
+ }
+ const toggle=e.target.closest('[data-password-toggle]');
+ if(toggle){
+   const field=toggle.form.elements.password;
+   const reveal=field.type==='password';
+   field.type=reveal?'text':'password';
+   toggle.title=t(reveal?'隐藏密码':'查看密码');
+   toggle.setAttribute('aria-label',toggle.title);
+   toggle.innerHTML=passwordIcon(reveal);
+   return;
+ }
+ if(e.target.dataset.correct){
+   const id=e.target.dataset.correct, state=corrections.get(id);
+   const dialog=document.createElement('dialog');
+   function select(name,label,values,current,display){
+     const options=(current?'':'<option value="">'+t('待识别')+'</option>')+
+       values.map(v=>'<option value="'+esc(v)+'" '+(v===current?'selected':'')+'>'+esc(display(v))+'</option>').join('');
+     return '<label>'+t(label)+'<select name="'+name+'">'+options+'</select></label>';
+   }
+   dialog.setAttribute('aria-labelledby','correct-title');
+   dialog.innerHTML='<h2 id="correct-title">'+t('纠正称重记录')+'</h2><form id="correct">'+
+     select('bin','桶容量',state.bins,state.bin,v=>v)+
+     select('waste','垃圾类型',Object.keys(state.types),state.waste,v=>state.types[v][locale])+
+     '<p role="alert"></p><footer><button type="button" data-dismiss>'+t('取消')+'</button><button class="primary">'+t('保存')+'</button></footer></form>';
+   content.append(dialog);
+   dialog.querySelector('[data-dismiss]').onclick=()=>dialog.close();
+   dialog.querySelector('form').onsubmit=async event=>{
+     event.preventDefault();event.stopPropagation();
+     const form=event.target, button=form.querySelector('.primary');
+     button.disabled=true;
+     try{
+       const r=await api('/preview/events/'+id+'/correction',{method:'POST',headers:{'Content-Type':'application/json'},
+         body:JSON.stringify({bin:form.elements.bin.value||null,waste:form.elements.waste.value||null,previousBin:state.bin,previousWaste:state.waste})});
+       if(!r.ok){
+         form.querySelector('[role=alert]').textContent=t(({409:'记录已更新，请关闭并刷新',422:'皮重大于毛重，请核对桶容量'})[r.status]||'操作失败');
+         return;
+       }
+       dialog.close();notice.textContent=t('操作成功');await historyRows();
+     }catch{form.querySelector('[role=alert]').textContent=t('操作失败');}
+     finally{button.disabled=false;}
+   };
+   dialog.onclose=()=>dialog.remove();dialog.showModal();return;
+ }
+ if(e.target.dataset.editor){openEditor(e.target);return;}
+ const photoButton=e.target.closest('button[data-record]');
+ if(photoButton){
+   const id=photoButton.dataset.record;
+   const path='/preview/events/'+encodeURIComponent(id);
+   try {
+     const response=await api(path);
+     if(!response.ok)throw Error();
+     const r=await response.json();
+     const dialog=document.createElement('dialog');
+     dialog.className='photo-preview';
+     dialog.setAttribute('aria-labelledby','photo-title');
+     dialog.innerHTML='<h2 id="photo-title">'+t('实拍图')+'</h2><p>'+t('记录编号')+' '+esc(id)+'</p><p>'+t('事件编号')+' '+esc(r.metadata.event_id)+'</p><img src="'+path+'/photo" alt="'+t('称重照片')+'"><footer><button>'+t('关闭')+'</button></footer>';
+     document.body.append(dialog);dialog.querySelector('button').onclick=()=>dialog.close();
+     dialog.onclose=()=>dialog.remove();dialog.showModal();
+   } catch {notice.textContent=t('数据库记录加载失败');}
+   return;
+ }
+};
+content.onsubmit=async e=>{
+ e.preventDefault();notice.textContent='';
+ const f=e.target;
+ const formId=f.getAttribute('id');
+ if(formId==='filter')return historyRows();
+ if(formId==='search')return listRows();
+ const data=Object.fromEntries(new FormData(f));
+ if(formId==='login'){
+   try{
+     const r=await fetch(setup?'/auth/setup':'/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+     if(!r.ok){notice.textContent=t(({401:'账户或密码错误',403:'请先由管理员分配设备',409:'记录已存在',429:'请求过于频繁'})[r.status]||'操作失败');return;}
+     if(location.hash==='#login')history.replaceState(null,'',location.pathname+location.search);
+     await loadSession();
+   }catch{notice.textContent=t('操作失败');}
+   return;
+ }
+ if((page===1||page===2)&&viewer){
+   data.devices=new FormData(f).getAll('devices');
+   if(!data.devices.length){f.querySelector('[role=alert]').textContent=t('至少选择一台设备');return;}
+   if(f.dataset.qr)data.id=f.dataset.qr;
+ }
+ if(f.dataset.ids){data.ids=JSON.parse(f.dataset.ids);data.owner=f.elements.owner.selectedOptions[0].dataset.unassigned!==undefined?'':data.owner;}
+ data.action=e.submitter?.value||formId;
+ try{
+  const response=await api('/manage/'+resources[page],{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+  if(page===2&&response.status===409)throw Error('该卡号已登记，请在列表中编辑');
+  if(response.status===400 && (await response.json()).error==='invalid_account')throw Error('账户仅限英文字母和数字');
+  if(!response.ok)throw Error(response.status===409?'记录已存在':response.status===400||response.status===404?'请核对编号':'操作失败');
+  if(f.isConnected){f.closest('dialog').close();notice.textContent=t('操作成功');listRows();}
+ }catch(err){if(f.isConnected)f.querySelector('[role=alert]').textContent=t(english[err.message]?err.message:'操作失败');}
+};
+languagePicker.onclick=event=>{
+ const next=event.target.closest('button')?.dataset.locale;
+ if(!next||next===locale)return;
+ const loginForm=document.querySelector('#login');
+ const loginValues=loginForm?new FormData(loginForm):null;
+ const values=[...content.querySelectorAll('[role=search] input')].map(field=>field.value);
+ locale=next;
+ localStorage.setItem('aiscale-cloud-language',locale);
+ notice.textContent='';
+ render();
+ if(loginValues){
+   const fields=document.querySelector('#login').elements;
+   fields.namedItem('id').value=loginValues.get('id');fields.password.value=loginValues.get('password');
+   return;
+ }
+ content.querySelectorAll('[role=search] input').forEach((field,index)=>{field.value=values[index];});
+ if(page===4)historyRows();else listRows();
+};
+ signout.onclick=async()=>{
+   const response=await fetch('/auth/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+   if(response.ok){page=4;notice.textContent='';await loadSession();}
+ };
+ window.addEventListener('hashchange',render);
+ loadSession().catch(()=>{render();notice.textContent=t('数据库记录加载失败');});
+</script></html>

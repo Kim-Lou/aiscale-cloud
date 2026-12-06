@@ -1,0 +1,12 @@
+services:
+  app:
+    networks:
+      default: {}
+      aiscale-proxy:
+        aliases:
+          - aiscale-cloud-app
+
+networks:
+  aiscale-proxy:
+    name: aiscale-proxy
+    external: true

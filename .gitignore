@@ -137,3 +137,10 @@ dist
 # Vite logs files
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
+
+# AIScale local build, model and operating system files
+/dist/
+*.pth
+__pycache__/
+*.py[cod]
+.DS_Store

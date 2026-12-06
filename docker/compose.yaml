@@ -1,0 +1,57 @@
+name: aiscale-cloud
+
+services:
+  db:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: aiscale
+      POSTGRES_USER: aiscale_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in docker/.env}
+      AISCALE_DB_PASSWORD: ${AISCALE_DB_PASSWORD:?Set AISCALE_DB_PASSWORD in docker/.env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./init-runtime-role.sh:/docker-entrypoint-initdb.d/10-runtime-role.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "aiscale_owner", "-d", "aiscale"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    image: ${AISCALE_IMAGE:-aiscale-cloud:local}
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      additional_contexts:
+        checkpoint: ${MODEL_DIR:-../../../model}
+    command: ["node", "src/migrate.js"]
+    environment:
+      DATABASE_URL: postgresql://aiscale_owner:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@db:5432/aiscale
+    depends_on:
+      db:
+        condition: service_healthy
+
+  app:
+    image: ${AISCALE_IMAGE:-aiscale-cloud:local}
+    pull_policy: never
+    init: true
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://aiscale_app:${AISCALE_DB_PASSWORD:?Set AISCALE_DB_PASSWORD}@db:5432/aiscale
+      AISCALE_BIND_HOST: 0.0.0.0
+      AISCALE_ADMIN_ORIGIN: ${AISCALE_ADMIN_ORIGIN:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${AISCALE_HTTP_PORT:-18081}:8080"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+volumes:
+  postgres-data:

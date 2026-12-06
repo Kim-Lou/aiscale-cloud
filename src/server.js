@@ -1,0 +1,91 @@
+import { redeemDevicePairing } from './device-pairing.js';
+import {startClassifier} from './classifier.js';
+import { createServer } from 'node:http';
+import pg from 'pg';
+import { createPreview } from './preview.js';
+import { commitEvent, HttpError, parseUpload, sha256, validateUpload } from './ingest.js';
+
+export function makeServer(pool, { preview = false, adminOrigin = '' } = {}) {
+  const servePreview = preview ? createPreview(pool, adminOrigin) : null;
+  return createServer({ requestTimeout: 30000 }, async (req, res) => {
+    function reply(status, body) {
+      res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(JSON.stringify(body));
+    }
+    try {
+      if (servePreview && await servePreview(req, res, reply)) return;
+      if (req.method === 'GET' && req.url === '/healthz') {
+        await pool.query('SELECT 1 FROM schema_migrations WHERE version = 1').then(({ rowCount }) => {
+          if (!rowCount) throw new Error('schema not migrated');
+        });
+        reply(200, { status: 'ok' });
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/api/v2/device/pair') {
+        await redeemDevicePairing(pool, req, reply);
+        return;
+      }
+      const heartbeat = req.url === '/api/v2/device/heartbeat';
+      const badgeKind = req.url === '/api/v2/device/verify-card' ? 'card' : req.url === '/api/v2/device/verify-qr' ? 'qr' : null;
+      if (req.method !== 'POST' || (!badgeKind && !heartbeat && req.url !== '/api/v2/weighing-events')) {
+        throw new HttpError(404, 'not_found');
+      }
+      const token = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization ?? '')?.[1];
+      if (!token) throw new HttpError(401, 'invalid_device');
+      const tokenHash = sha256(token);
+      if (heartbeat) {
+        req.resume();
+        const { rows } = await pool.query(
+          'UPDATE devices SET last_seen_at = clock_timestamp() WHERE token_sha256 = $1 AND enabled RETURNING id AS device_id, last_seen_at',
+          [tokenHash],
+        );
+        if (!rows.length) throw new HttpError(401, 'invalid_device');
+        reply(200, rows[0]);
+        return;
+      }
+      const { rowCount } = await pool.query(
+        'SELECT 1 FROM devices WHERE token_sha256 = $1 AND enabled', [tokenHash],
+      );
+      if (!rowCount) throw new HttpError(401, 'invalid_device');
+      if(badgeKind){
+        const chunks=[];let size=0;
+        for await(const chunk of req){size+=chunk.length;if(size>4096)throw new HttpError(413,'too_large');chunks.push(chunk);}
+        let code;
+        try{code=JSON.parse(Buffer.concat(chunks)).code;}catch{}
+        if(typeof code!=='string'||!code.length)throw new HttpError(400,'invalid_input');
+        const {rows}=await pool.query(`SELECT b.person FROM devices d JOIN qr_devices x ON x.device_id=d.id
+          JOIN qr_badges b ON x.badge=b.id LEFT JOIN platform_users p ON b.creator=p.id
+          WHERE d.token_sha256=$1 AND d.enabled AND b.kind=$3 AND b.token=$2 AND b.enabled
+          AND (b.kind='card' OR p.admin OR EXISTS(SELECT 1 FROM user_devices u WHERE u.user_id=b.creator AND u.device_id=d.id))`,[tokenHash,code,badgeKind]);
+        if(!rows.length)throw new HttpError(403,badgeKind+'_denied');
+        reply(200,rows[0]);return;
+      }
+      const event = validateUpload(await parseUpload(req));
+      const result = await commitEvent(pool, tokenHash, event);
+      reply(result.created ? 201 : 200, result.receipt);
+    } catch (error) {
+      req.resume();
+      if (res.destroyed) return;
+      if (error instanceof HttpError) {
+        if (error.status === 409) console.warn('weighing_event_content_conflict');
+        reply(error.status, { error: error.message });
+      } else {
+        console.error('weighing_service_failure', error.code ?? error.name);
+        reply(503, { error: 'service_unavailable' });
+      }
+    }
+  });
+}
+
+if (process.argv[1] && import.meta.url === new URL(process.argv[1], 'file:').href) {
+  if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL required');
+  const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 5000 });
+  pool.on('error', (error) => console.error('database_connection_error', error.code ?? error.name));
+  const adminOrigin = process.env.AISCALE_ADMIN_ORIGIN || '';
+  const server = makeServer(pool, { preview: process.env.AISCALE_PREVIEW === '1' || Boolean(adminOrigin), adminOrigin });
+  let stopClassifier;
+  server.listen(Number(process.env.PORT ?? '8080'), process.env.AISCALE_BIND_HOST || '127.0.0.1',()=>{ stopClassifier=startClassifier(); });
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.once(signal, () => { stopClassifier?.(); server.close(() => pool.end()); });
+  }
+}
