@@ -1,0 +1,13 @@
+# Combine with the live Compose files to reuse the installed runtime image.
+x-source-volumes: &source-volumes
+  - "${AISCALE_SOURCE_DIR:?Set AISCALE_SOURCE_DIR to the absolute checkout path}/src:/app/src:ro"
+  - "${AISCALE_SOURCE_DIR:?Set AISCALE_SOURCE_DIR to the absolute checkout path}/config:/app/config:ro"
+  - "${AISCALE_SOURCE_DIR:?Set AISCALE_SOURCE_DIR to the absolute checkout path}/migrations:/app/migrations:ro"
+  - "${AISCALE_SOURCE_DIR:?Set AISCALE_SOURCE_DIR to the absolute checkout path}/preview:/app/preview:ro"
+  - "${AISCALE_SOURCE_DIR:?Set AISCALE_SOURCE_DIR to the absolute checkout path}/classifier:/app/classifier:ro"
+
+services:
+  migrate:
+    volumes: *source-volumes
+  app:
+    volumes: *source-volumes

@@ -20,7 +20,7 @@ export async function readJson(req,limit){
   if(!data||Array.isArray(data)||typeof data!=='object')throw new HttpError(400,'invalid_input');
   return data;
 }
-const eligible='(u.admin OR EXISTS(SELECT 1 FROM user_devices ud WHERE ud.user_id=u.id))';
+const eligible='(u.admin OR EXISTS(SELECT 1 FROM site_account_access a WHERE a.user_id=u.id))';
 function cookieHash(req){return sha256(/(?:^|; *)aiscale_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie||'')?.[1]||'');}
 export async function session(pool,req){
   return (await pool.query(`SELECT u.id,u.admin FROM web_sessions s JOIN platform_users u ON u.id=s.user_id

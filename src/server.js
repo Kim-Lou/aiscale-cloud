@@ -60,7 +60,7 @@ export function makeServer(pool, { preview = false, adminOrigin = '' } = {}) {
         const {rows}=await pool.query(`SELECT b.person FROM devices d JOIN qr_devices x ON x.device_id=d.id
           JOIN qr_badges b ON x.badge=b.id LEFT JOIN platform_users p ON b.creator=p.id
           WHERE d.token_sha256=$1 AND d.enabled AND b.kind=$3 AND b.token=$2 AND b.enabled
-          AND (b.kind='card' OR p.admin OR EXISTS(SELECT 1 FROM user_devices u WHERE u.user_id=b.creator AND u.device_id=d.id))`,[tokenHash,code,badgeKind]);
+          AND (b.kind='card' OR p.admin OR EXISTS(SELECT 1 FROM site_device_access u WHERE u.user_id=b.creator AND u.device_id=d.id))`,[tokenHash,code,badgeKind]);
         if(!rows.length)throw new HttpError(403,badgeKind+'_denied');
         reply(200,rows[0]);return;
       }

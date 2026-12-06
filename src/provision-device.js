@@ -17,7 +17,7 @@ try {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    await client.query('INSERT INTO stations VALUES ($1) ON CONFLICT DO NOTHING', [station]);
+    await client.query('INSERT INTO stations (id,name) VALUES ($1,$1) ON CONFLICT DO NOTHING', [station]);
     await client.query('INSERT INTO station_users VALUES ($1,$2) ON CONFLICT DO NOTHING', [station, user]);
     await client.query(
       'INSERT INTO devices (id, station_id, token_sha256, max_weight_g) VALUES ($1,$2,$3,$4)',

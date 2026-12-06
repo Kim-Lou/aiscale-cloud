@@ -6,7 +6,7 @@ import pg from 'pg';
 import {makeServer} from '../src/server.js';
 import {migrate} from '../src/migrate.js';
 
-test('account setup, device-gated login, QR assignment and password reset',async()=>{
+test('account setup, site membership and isolation, QR assignment and password reset',async()=>{
   const connectionString=process.env.TEST_DATABASE_URL;
   assert.ok(connectionString);
   const admin=new pg.Pool({connectionString});
@@ -16,7 +16,7 @@ test('account setup, device-gated login, QR assignment and password reset',async
   const server=makeServer(db,{preview:true});
   try{
     await migrate(db);
-    await db.query("INSERT INTO stations VALUES ('s'); INSERT INTO devices(id,station_id,token_sha256,max_weight_g) VALUES ('d','s','1',10),('other','s','2',10)");
+    await db.query("INSERT INTO stations VALUES ('s'),('otherSite'); INSERT INTO devices(id,station_id,token_sha256,max_weight_g) VALUES ('d','s','1',10),('other','otherSite','2',10)");
     server.listen(0,'127.0.0.1');await once(server,'listening');
     const origin='http://127.0.0.1:'+server.address().port;
     const call=(url,body,cookie='')=>fetch(origin+url,{method:body?'POST':'GET',headers:{origin,cookie,'Content-Type':'application/json'},body:body&&JSON.stringify(body)});
@@ -32,22 +32,41 @@ test('account setup, device-gated login, QR assignment and password reset',async
     }
     const account={id:'member',password};
     assert.equal((await call('/manage/users',{...account,name:'Member',action:'create'},root)).status,200);
+    const assign = (id, owner_user_id) => call('/manage/stations', {
+      action: 'update', id, name: id, address: 'Test road', manager: 'Manager', contact: '555', owner_user_id,
+    }, root);
     assert.equal((await call('/auth/login',account)).status,403);
-    assert.equal((await call('/manage/devices',{ids:['d'],owner:'member'},root)).status,200);
+    assert.equal((await assign('s','member')).status,200);
     const login=await call('/auth/login',account);
     assert.equal(login.status,200);
     const member=login.headers.get('set-cookie').split(';')[0];
     assert.equal((await call('/manage/users',null,member)).status,403);
     assert.deepEqual((await (await call('/manage/devices',null,member)).json()).rows.map(d=>d.id),['d']);
+    const record = '00000000-0000-4000-8000-000000000001';
+    await db.query(`INSERT INTO weighing_events (device_id,station_id,event_id,record_id,user_id,weighed_at,weight_g,metadata,metadata_sha256)
+      VALUES ('d','s',$1,$1,'member',now(),3,'{}','hash')`, [record]);
+    await db.query('INSERT INTO weighing_evidence (record_id,jpeg) VALUES ($1,$2)', [record, Buffer.from([1])]);
+    const history = '/preview/events/' + record;
+    assert.equal((await call(history,null,member)).status,200);
+    assert.equal((await call(history+'/photo',null,member)).status,200);
+    const outside = '00000000-0000-4000-8000-000000000002';
+    await db.query("INSERT INTO station_users (station_id,user_id) VALUES ('otherSite','operator')");
+    await db.query(`INSERT INTO weighing_events (device_id,station_id,event_id,record_id,user_id,weighed_at,weight_g,metadata,metadata_sha256)
+      VALUES ('other','otherSite',$1,$1,'operator',now(),3,'{}','hash')`, [outside]);
+    await db.query('INSERT INTO weighing_evidence (record_id,jpeg) VALUES ($1,$2)', [outside, Buffer.from([2])]);
+    assert.equal((await call('/preview/events/'+outside,null,member)).status,404);
+    assert.equal((await call('/preview/events/'+outside+'/photo',null,member)).status,404);
+    assert.deepEqual((await (await call('/preview/events',null,member)).json()).records.map(row=>row.record_id),[record]);
+    assert.equal((await call('/manage/stations',null,member)).status,403);
     assert.equal((await call('/manage/qr',{action:'register',devices:['d','other'],person:'P'},member)).status,403);
-    await call('/manage/devices',{ids:['other'],owner:'member'},root);
+    await assign('otherSite','member');
     const created=await call('/manage/qr',{action:'register',devices:['d','other'],person:'P'},member);
     assert.equal(created.status,200);
     const {id}=await created.json();
     const rename={action:'rename',id:'member',name:'Updated'};
     assert.equal((await call('/manage/users',rename,member)).status,403);
     assert.equal((await call('/manage/users',rename,root)).status,200);
-    assert.equal((await (await call('/manage/devices',null,member)).json()).rows[0].owner_names,'Updated');
+    assert.equal((await (await call('/manage/devices',null,member)).json()).rows[0].station_name,'s');
     const card={action:'register',code:'00123',person:'Cardholder',devices:['other','d']};
     assert.equal((await call('/manage/card',card,member)).status,403);
     const cardResponse=await call('/manage/card',card,root);
@@ -81,14 +100,45 @@ test('account setup, device-gated login, QR assignment and password reset',async
     assert.equal((await call('/manage/qr',{action:'status',id,enabled:false},member)).status,200);
     assert.equal((await verify()).status,403);
     assert.equal((await call('/manage/qr',{action:'status',id,enabled:true},member)).status,200);
-    await call('/manage/devices',{ids:['other'],owner:''},root);
-    assert.equal((await call('/manage/devices',{ids:['d'],owner:''},root)).status,200);
+    await assign('otherSite','');
+    assert.equal((await assign('otherSite','member')).status,200);
+    assert.equal((await assign('s','')).status,200);
+    assert.equal((await call(history+'/photo',null,member)).status,404);
+    assert.equal((await assign('otherSite','')).status,200);
     assert.equal((await call('/manage/qr',null,member)).status,401);
     assert.equal((await call('/manage/users',{action:'reset',id:'member',password:password+'x'},root)).status,200);
-    assert.equal((await call('/manage/devices',{ids:['d'],owner:'member'},root)).status,200);
+    assert.equal((await assign('s','member')).status,200);
     assert.equal((await call('/manage/qr',null,member)).status,401);
     assert.equal((await call('/auth/login',account)).status,401);
     assert.equal((await call('/auth/login',{...account,password:password+'x'})).status,200);
+    const coworker = { id: 'coworker', password };
+    const createCoworker = { ...coworker, action: 'create', name: 'Coworker' };
+    assert.equal((await call('/manage/users',{...createCoworker,station_ids:['missing']},root)).status,400);
+    assert.equal((await call('/manage/users',{...createCoworker,station_ids:['s']},root)).status,200);
+    const coworkerLogin = await call('/auth/login',coworker);
+    assert.equal(coworkerLogin.status,200);
+    const coworkerCookie = coworkerLogin.headers.get('set-cookie').split(';')[0];
+    const ownerLogin = await call('/auth/login',{...account,password:password+'x'});
+    const ownerCookie = ownerLogin.headers.get('set-cookie').split(';')[0];
+    await db.query("INSERT INTO devices(id,station_id,token_sha256,max_weight_g) VALUES ('d2','s','3',10)");
+    const visibleDevices = async cookie => (await (await call('/manage/devices',null,cookie)).json()).rows.map(row=>row.id);
+    assert.deepEqual(await visibleDevices(coworkerCookie),['d','d2']);
+    assert.deepEqual(await visibleDevices(ownerCookie),['d','d2']);
+    assert.equal((await call(history+'/photo',null,coworkerCookie)).status,200);
+    assert.equal((await call('/preview/events/'+outside+'/photo',null,coworkerCookie)).status,404);
+    const userList = (await (await call('/manage/users',null,root)).json()).rows;
+    assert.deepEqual(userList.find(row=>row.id==='coworker').station_ids,['s']);
+    const assignCoworker = station_ids => call('/manage/users',{action:'sites',id:'coworker',station_ids},root);
+    assert.equal((await assignCoworker(['s','missing'])).status,400);
+    assert.deepEqual(await visibleDevices(coworkerCookie),['d','d2']);
+    assert.equal((await assignCoworker(['otherSite'])).status,200);
+    assert.deepEqual(await visibleDevices(coworkerCookie),['other']);
+    assert.deepEqual((await (await call('/preview/events',null,coworkerCookie)).json()).records.map(row=>row.record_id),[outside]);
+    assert.equal((await call(history+'/photo',null,coworkerCookie)).status,404);
+    assert.equal((await call('/preview/events/'+outside+'/photo',null,coworkerCookie)).status,200);
+    assert.equal((await assignCoworker([])).status,200);
+    assert.equal((await call('/manage/devices',null,coworkerCookie)).status,401);
+    assert.deepEqual(await visibleDevices(ownerCookie),['d','d2']);
   }finally{
     server.close();await db.end();await admin.query('DROP SCHEMA '+schema+' CASCADE');await admin.end();
   }

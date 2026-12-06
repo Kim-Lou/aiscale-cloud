@@ -74,7 +74,7 @@ export function createPreview(pool, adminOrigin = '') {
         FROM weighing_events e JOIN devices d ON d.id=e.device_id LEFT JOIN classification_jobs j ON j.record_id=e.record_id
         WHERE (strpos(lower(d.name),lower($1))>0 OR strpos(lower(d.id),lower($1))>0)
           AND ($2::timestamptz IS NULL OR weighed_at >= $2) AND ($3::timestamptz IS NULL OR weighed_at < $3)
-          AND ($4::text IS NULL OR EXISTS(SELECT 1 FROM user_devices x WHERE x.user_id=$4 AND x.device_id=d.id))
+          AND ($4::text IS NULL OR EXISTS(SELECT 1 FROM site_account_access x WHERE x.user_id=$4 AND x.station_id=e.station_id))
           AND (strpos(lower(e.user_id),lower($5))>0 OR strpos(lower(e.metadata->>'person_name'),lower($5))>0)
         ORDER BY weighed_at DESC, e.record_id DESC LIMIT 100
       `,[params.get('q')||'',params.get('start')||null,params.get('end')||null,user.admin?null:user.id,params.get('person')||'']);
@@ -87,7 +87,7 @@ export function createPreview(pool, adminOrigin = '') {
     const [, id, photo] = match;
     if (photo) {
       const { rows: [row] } = await pool.query(
-        'SELECT jpeg FROM weighing_evidence JOIN weighing_events USING(record_id) WHERE record_id=$1 AND ($2::text IS NULL OR device_id IN(SELECT device_id FROM user_devices WHERE user_id=$2))', [id,user.admin?null:user.id],
+        'SELECT jpeg FROM weighing_evidence JOIN weighing_events USING(record_id) WHERE record_id=$1 AND ($2::text IS NULL OR station_id IN(SELECT station_id FROM site_account_access WHERE user_id=$2))', [id,user.admin?null:user.id],
       );
       if (!row) throw new HttpError(404, 'photo_not_found');
       res.writeHead(200, {
@@ -97,7 +97,7 @@ export function createPreview(pool, adminOrigin = '') {
       res.end(row.jpeg);
     } else {
       const { rows: [row] } = await pool.query(
-        'SELECT record_id, received_at, metadata, waste_type FROM weighing_events WHERE record_id=$1 AND ($2::text IS NULL OR device_id IN(SELECT device_id FROM user_devices WHERE user_id=$2))', [id,user.admin?null:user.id],
+        'SELECT record_id, received_at, metadata, waste_type FROM weighing_events WHERE record_id=$1 AND ($2::text IS NULL OR station_id IN(SELECT station_id FROM site_account_access WHERE user_id=$2))', [id,user.admin?null:user.id],
       );
       if (!row) throw new HttpError(404, 'record_not_found');
       reply(200, row);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -8,10 +8,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
+import jpeg from 'jpeg-js';
+import { sha256 } from '../src/ingest.js';
 import { migrate } from '../src/migrate.js';
 import { makeServer } from '../src/server.js';
 
-test('device pairing activates a single key and deletion requires fresh pairing', async () => {
+test('device pairing, credential revocation and a new device enrollment at another site', async () => {
   const connectionString = process.env.TEST_DATABASE_URL;
   assert.ok(connectionString, 'TEST_DATABASE_URL required');
   const schema = 'pair_' + randomBytes(8).toString('hex');
@@ -34,7 +36,16 @@ test('device pairing activates a single key and deletion requires fresh pairing'
     const setup = await call('/auth/setup', { id: 'admin', password: randomBytes(16).toString('hex') });
     assert.equal(setup.status, 200);
     const cookie = setup.headers.get('set-cookie').split(';')[0];
-    const registration = { device_id, station_id: 'station', user_id: 'admin', max_weight_g: 50000 };
+    const details = { name: 'Warehouse', address: '1 Test Road', manager: 'Site manager', contact: '+65 1234 5678', owner_user_id: 'admin' };
+    const createSite = await call('/manage/stations', { ...details, action: 'create' }, cookie);
+    assert.equal(createSite.status, 201);
+    const { id: station_id } = await createSite.json();
+    const editSite = await call('/manage/stations', { ...details, name: 'Depot', id: station_id, action: 'update' }, cookie);
+    assert.equal(editSite.status, 200);
+    const listSites = await fetch(origin + '/manage/stations', { headers: { cookie } });
+    assert.deepEqual((await listSites.json()).rows, [{ ...details, name: 'Depot', id: station_id, owner_name: 'admin' }]);
+    const registration = { device_id, station_id, max_weight_g: 50000 };
+    assert.equal((await call('/manage/device-pairings', { ...registration, station_id: 'missing' }, cookie)).status, 400);
     const issue = () => call('/manage/device-pairings', registration, cookie);
     const redeem = code => call('/api/v2/device/pair', { device_id, pairing_code: code });
     const activate = token => call('/api/v2/device/pair/activate', { device_id }, '', token);
@@ -53,7 +64,7 @@ test('device pairing activates a single key and deletion requires fresh pairing'
     assert.equal(activated.status, 200);
     assert.deepEqual(await (await activate(old)).json(), await activated.json());
     assert.equal((await heartbeat(old)).status, 200);
-    assert.equal((await db.query('SELECT user_id FROM user_devices WHERE device_id=$1', [device_id])).rows[0].user_id, 'admin');
+    assert.equal((await db.query('SELECT user_id FROM site_device_access WHERE device_id=$1', [device_id])).rows[0].user_id, 'admin');
 
     const replacement = await issue();
     assert.equal(replacement.status, 201);
@@ -107,12 +118,81 @@ edge.pair(config, "", True)
       assert.equal((await heartbeat(next)).status, 401);
       assert.equal((await activate(next)).status, 401);
       assert.equal((await redeem(outstanding)).status, 401);
-      assert.equal((await db.query('SELECT 1 FROM user_devices WHERE device_id=$1', [device_id])).rowCount, 0);
+      assert.equal((await db.query('SELECT 1 FROM site_device_access WHERE device_id=$1', [device_id])).rowCount, 0);
       const rebuilt = (await (await issue()).json()).pairing_code;
+      assert.equal((await db.query('SELECT 1 FROM site_device_access WHERE device_id=$1', [device_id])).rowCount, 0);
       const fresh = (await (await redeem(rebuilt)).json()).device_token;
       assert.equal((await activate(fresh)).status, 200);
       assert.equal((await heartbeat(fresh)).status, 200);
       assert.equal((await heartbeat(next)).status, 401);
+    }
+
+    const secondSite = await call('/manage/stations', { ...details, name: 'Second site', action: 'create' }, cookie);
+    assert.equal(secondSite.status, 201);
+    const destination = (await secondSite.json()).id;
+    const memberCookie = async (id, site) => {
+      const account = { id, password: randomBytes(16).toString('hex') };
+      assert.equal((await call('/manage/users', {
+        ...account, action: 'create', name: id, station_ids: [site],
+      }, cookie)).status, 200);
+      const login = await call('/auth/login', account);
+      assert.equal(login.status, 200);
+      return login.headers.get('set-cookie').split(';')[0];
+    };
+    const sourceMember = await memberCookie('sourceMember', station_id);
+    const destinationMember = await memberCookie('targetMember', destination);
+    const newDevice = 'edge-test-new-site';
+    const rotation = await issue();
+    assert.equal(rotation.status, 201);
+    const sourceKey = (await (await redeem((await rotation.json()).pairing_code)).json()).device_token;
+    assert.equal((await activate(sourceKey)).status, 200);
+    const image = jpeg.encode({ data: Buffer.from([1, 2, 3, 255]), width: 1, height: 1 }).data;
+    const upload = async (id, site, key, eventId = randomUUID()) => {
+      const body = new FormData();
+      body.append('metadata', JSON.stringify({
+        schema_version: 2, event_id: eventId, device_id: id, station_id: site, user_id: 'admin',
+        scanned_at: '2026-12-06T00:00:00Z', weighed_at: '2026-12-06T00:00:01Z',
+        photo_requested_at: '2026-12-06T00:00:00Z', photo_received_at: '2026-12-06T00:00:01Z',
+        weight_g: 1234, photo_sha256: sha256(image), photo_size_bytes: image.length,
+        identity_mode: 'online', identity_revision: '1', calibration_revision: '1', config_revision: '1',
+      }));
+      body.append('image', new Blob([image], { type: 'image/jpeg' }), 'photo.jpg');
+      return fetch(origin + '/api/v2/weighing-events', {
+        method: 'POST', headers: { authorization: 'Bearer ' + key }, body,
+      });
+    };
+    const oldEvent = randomUUID();
+    const firstUpload = await upload(device_id, station_id, sourceKey, oldEvent);
+    assert.equal(firstUpload.status, 201);
+    const oldRecord = (await firstUpload.json()).record_id;
+    assert.equal((await call('/manage/devices/delete', { device_id }, cookie)).status, 200);
+    assert.equal((await call('/manage/device-pairings', { ...registration, station_id: destination }, cookie)).status, 409);
+    assert.equal((await heartbeat(sourceKey)).status, 401);
+    assert.equal((await upload(device_id, station_id, sourceKey, oldEvent)).status, 401);
+
+    const newPairing = await call('/manage/device-pairings', { ...registration, device_id: newDevice, station_id: destination }, cookie);
+    assert.equal(newPairing.status, 201);
+    const newExchange = await call('/api/v2/device/pair', { device_id: newDevice, pairing_code: (await newPairing.json()).pairing_code });
+    assert.equal(newExchange.status, 200);
+    const { device_token: destinationKey } = await newExchange.json();
+    assert.equal((await call('/api/v2/device/pair/activate', { device_id: newDevice }, '', destinationKey)).status, 200);
+    assert.equal((await heartbeat(destinationKey)).status, 200);
+    assert.equal((await upload(device_id, station_id, destinationKey, oldEvent)).status, 403);
+    const nextUpload = await upload(newDevice, destination, destinationKey);
+    assert.equal(nextUpload.status, 201);
+    const newRecord = (await nextUpload.json()).record_id;
+
+    const get = (path, member) => fetch(origin + path, { headers: { cookie: member } });
+    for (const [member, ownRecord, otherRecord, ownDevices] of [
+      [sourceMember, oldRecord, newRecord, []],
+      [destinationMember, newRecord, oldRecord, [newDevice]],
+    ]) {
+      assert.deepEqual((await (await get('/manage/devices', member)).json()).rows.map(row => row.id), ownDevices);
+      assert.deepEqual((await (await get('/preview/events', member)).json()).records.map(row => row.record_id), [ownRecord]);
+      assert.equal((await get('/preview/events/' + ownRecord, member)).status, 200);
+      assert.equal((await get('/preview/events/' + ownRecord + '/photo', member)).status, 200);
+      assert.equal((await get('/preview/events/' + otherRecord, member)).status, 404);
+      assert.equal((await get('/preview/events/' + otherRecord + '/photo', member)).status, 404);
     }
   } finally {
     if (server.listening) await new Promise(resolve => server.close(resolve));

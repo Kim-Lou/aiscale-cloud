@@ -185,3 +185,10 @@ curl -fsS https://scale.qlzjgz.cn/healthz
 更新时先构建镜像，再运行迁移和应用。迁移失败时先查看 `dc logs migrate`，修正问题后重试。保留 PostgreSQL 数据卷。修改已初始化实例的数据库密码需同时在 PostgreSQL 中轮换角色密码，更新 `.env` 后重建相应容器。
 
 分类服务长期未就绪时查看 `dc logs app`，检查镜像内的权重和模型兼容性。更新权重时重新构建并部署镜像，再验证一笔实际推理。
+
+
+### 复用现有镜像更新源码
+
+适用于应用依赖、基础镜像和模型均沿用在役版本的发布。在阿里云将指定 GitHub 提交检出到独立目录，保证容器可读。使用该提交中的 `docker/compose.source.yaml` 作为生产 Compose 的最后一个覆盖文件，并通过 `AISCALE_SOURCE_DIR` 传入检出的绝对路径。继续使用现有环境文件、Compose 项目和网络配置。
+
+发布顺序为校验 Compose 配置、备份并检查 PostgreSQL 备份、运行迁移，再仅重建应用容器。镜像沿用现有版本，应用容器以只读方式挂载新提交的源码目录。

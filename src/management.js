@@ -1,16 +1,49 @@
+import { randomUUID } from 'node:crypto';
 import {readPost,passwordHash} from './accounts.js';
 import { HttpError } from './ingest.js';
 
 const lists = {
-  devices: `SELECT d.id,d.name,d.enabled,d.last_seen_at,d.key_activated_at,
-    (SELECT expires_at FROM device_pairings WHERE device_id=d.id AND expires_at>clock_timestamp()) AS pairing_expires_at,
-    ARRAY(SELECT u.user_id FROM user_devices u WHERE u.device_id=d.id ORDER BY u.user_id) AS owners,
-    (SELECT string_agg(p.name, ', ' ORDER BY p.id) FROM user_devices u JOIN platform_users p ON p.id=u.user_id WHERE u.device_id=d.id) AS owner_names
-    FROM devices d WHERE d.deleted_at IS NULL AND ($1::text IS NULL OR EXISTS(SELECT 1 FROM user_devices x WHERE x.device_id=d.id AND x.user_id=$1)) ORDER BY d.id`,
-  users: `SELECT u.id,u.name,u.admin,coalesce(string_agg(d.device_id, ', ' ORDER BY d.device_id),'') AS devices
-          FROM platform_users u LEFT JOIN user_devices d ON d.user_id=u.id GROUP BY u.id ORDER BY u.id`,
+  stations: "SELECT id, COALESCE(NULLIF(name, ''), id) AS name, address, manager, contact, owner_user_id, (SELECT name FROM platform_users WHERE id=owner_user_id) AS owner_name FROM stations ORDER BY name,id",
+  devices: `SELECT d.id,d.name,d.enabled,d.last_seen_at,d.key_activated_at,d.station_id,
+    (SELECT COALESCE(NULLIF(s.name, ''), s.id) FROM stations s WHERE s.id=d.station_id) AS station_name,
+    (SELECT expires_at FROM device_pairings WHERE device_id=d.id AND expires_at>clock_timestamp()) AS pairing_expires_at
+    FROM devices d WHERE d.deleted_at IS NULL AND ($1::text IS NULL OR EXISTS(SELECT 1 FROM site_device_access x WHERE x.device_id=d.id AND x.user_id=$1)) ORDER BY d.id`,
+  users: `SELECT u.id,u.name,u.admin,
+      ARRAY(SELECT m.station_id FROM station_memberships m WHERE m.user_id=u.id ORDER BY m.station_id) AS station_ids,
+      ARRAY(SELECT COALESCE(NULLIF(s.name,''),s.id) FROM site_account_access a JOIN stations s ON s.id=a.station_id
+            WHERE a.user_id=u.id ORDER BY s.name,s.id) AS station_names
+    FROM platform_users u ORDER BY u.id`,
   card: "SELECT code,person FROM operator_credentials WHERE kind='card' ORDER BY person,code",
 };
+
+async function saveUserSites(pool, id, stationIds, account) {
+  if (!Array.isArray(stationIds) || stationIds.some(site => typeof site !== 'string' || !site || site.length > 128))
+    throw new HttpError(400, 'invalid_station');
+  const sites = [...new Set(stationIds)];
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    if (account) {
+      await client.query('INSERT INTO platform_users(id,name,password_hash) VALUES ($1,$2,$3)', [id, account.name, account.hash]);
+    } else {
+      const user = await client.query('SELECT id FROM platform_users WHERE id=$1 FOR UPDATE', [id]);
+      if (!user.rowCount) throw new HttpError(404, 'not_found');
+      await client.query('DELETE FROM station_memberships WHERE user_id=$1', [id]);
+    }
+    try {
+      await client.query('INSERT INTO station_memberships (user_id,station_id) SELECT $1,unnest($2::text[])', [id, sites]);
+    } catch (error) {
+      if (error.code === '23503') throw new HttpError(400, 'invalid_station');
+      throw error;
+    }
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+}
 
 export async function manage(pool, req, reply,user) {
   const resource = req.url.slice('/manage/'.length);
@@ -29,27 +62,36 @@ export async function manage(pool, req, reply,user) {
   }
   try {
     let result;
-    if(resource==='devices') {
-      const ids=data.ids;
-      if(!Array.isArray(ids)||!ids.length||ids.some(id=>typeof id!=='string'||!id.length)||
-         typeof data.owner!=='string'||(data.name!==undefined&&(ids.length!==1||typeof data.name!=='string'||data.name.length>128)))
+    if (resource === 'stations') {
+      const values = ['name', 'address', 'manager', 'contact'].map(field);
+      const owner = data.owner_user_id === '' ? null : field('owner_user_id');
+      if (owner && !(await pool.query(
+        'SELECT 1 FROM platform_users WHERE id=$1 AND password_hash IS NOT NULL', [owner],
+      )).rowCount) throw new HttpError(400, 'invalid_owner');
+      const create = data.action === 'create';
+      if (!create && data.action !== 'update') throw new HttpError(400, 'invalid_action');
+      const id = create ? 'site-' + randomUUID() : field('id');
+      const change = create
+        ? 'INSERT INTO stations (id,name,address,manager,contact,owner_user_id) VALUES ($1,$2,$3,$4,$5,$6)'
+        : 'UPDATE stations SET name=$2,address=$3,manager=$4,contact=$5,owner_user_id=$6 WHERE id=$1';
+      result = await pool.query(`WITH changed AS (${change} RETURNING id,owner_user_id),
+        operator AS (INSERT INTO station_users (station_id,user_id)
+          SELECT id,owner_user_id FROM changed WHERE owner_user_id IS NOT NULL ON CONFLICT DO NOTHING)
+        SELECT id FROM changed`, [id, ...values, owner]);
+      if (!result.rowCount) throw new HttpError(404, 'not_found');
+      return reply(create ? 201 : 200, { id });
+    } else if(resource==='devices') {
+      if (!Array.isArray(data.ids) || data.ids.length !== 1 || typeof data.ids[0] !== 'string' ||
+        typeof data.name !== 'string' || data.name.length > 128 || Object.hasOwn(data, 'owner'))
         throw new HttpError(400,'invalid_input');
-      const client=await pool.connect();
-      try {
-        await client.query('BEGIN');
-        result=await client.query('SELECT id FROM devices WHERE id=ANY($1::text[]) AND deleted_at IS NULL ORDER BY id FOR UPDATE',[ids]);
-        if(result.rowCount!==ids.length) throw new HttpError(404,'not_found');
-        if(data.name!==undefined) await client.query('UPDATE devices SET name=$2 WHERE id=$1',[ids[0],data.name.trim()]);
-        await client.query('DELETE FROM user_devices WHERE device_id=ANY($1::text[])',[ids]);
-        if(data.owner) await client.query('INSERT INTO user_devices(user_id,device_id) SELECT $1,unnest($2::text[])',[data.owner,ids]);
-        await client.query('COMMIT');
-      } catch(error) {
-        await client.query('ROLLBACK');
-        throw error;
-      } finally {client.release();}
+      result = await pool.query('UPDATE devices SET name=$2 WHERE id=$1 AND deleted_at IS NULL', [data.ids[0], data.name.trim()]);
     } else if(resource==='users' && data.action==='rename'){
       result=await pool.query('UPDATE platform_users SET name=$2 WHERE id=$1',[field('id'),field('name')]);
     } else if(resource==='users') {
+      if(data.action==='sites'){
+        await saveUserSites(pool, field('id'), data.station_ids);
+        return reply(200,{ok:true});
+      }
       if(data.action==='create' && (typeof data.id!=='string'||!data.id.length||data.id.length>128||/[^A-Za-z0-9]/.test(data.id)))
         throw new HttpError(400,'invalid_account');
       const hash=await passwordHash(data.password);
@@ -60,7 +102,8 @@ export async function manage(pool, req, reply,user) {
         return reply(200,{ok:true});
       }
       if(data.action!=='create') throw new HttpError(400,'invalid_action');
-      result=await pool.query('INSERT INTO platform_users(id,name,password_hash) VALUES ($1,$2,$3)',[field('id'),field('name'),hash]);
+      await saveUserSites(pool, field('id'), data.station_ids === undefined ? [] : data.station_ids, { name: field('name'), hash });
+      return reply(200,{ok:true});
     } else {
       result=await pool.query('INSERT INTO operator_credentials(kind,code,person) VALUES ($1,$2,$3)',[resource,field('code'),field('person')]);
     }

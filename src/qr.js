@@ -6,7 +6,7 @@ import {HttpError} from './ingest.js';
 // A member may manage a badge only while every assigned device remains in scope.
 const scope=`($1::text IS NULL OR (b.creator=$1 AND EXISTS(SELECT 1 FROM qr_devices WHERE badge=b.id)
  AND NOT EXISTS(SELECT 1 FROM qr_devices x WHERE x.badge=b.id AND NOT EXISTS
- (SELECT 1 FROM user_devices u WHERE u.user_id=$1 AND u.device_id=x.device_id))))`;
+ (SELECT 1 FROM site_device_access u WHERE u.user_id=$1 AND u.device_id=x.device_id))))`;
 export async function qrManagement(pool,req,res,reply,user){
   const owner=user.admin?null:user.id;
   const card=req.url==='/manage/card';
@@ -26,7 +26,7 @@ export async function qrManagement(pool,req,res,reply,user){
   if(req.method==='GET'){
     const {rows}=await pool.query(`SELECT b.id,b.person,b.enabled,${card?'b.token AS code,':''}ARRAY(SELECT device_id FROM qr_devices WHERE badge=b.id ORDER BY device_id) AS devices,
       ARRAY(SELECT (SELECT string_agg(p.name, ', ' ORDER BY p.id)
-                    FROM user_devices u JOIN platform_users p ON p.id=u.user_id WHERE u.device_id=x.device_id)
+                    FROM site_device_access u JOIN platform_users p ON p.id=u.user_id WHERE u.device_id=x.device_id)
             FROM qr_devices x WHERE x.badge=b.id ORDER BY x.device_id) AS device_owners
       FROM qr_badges b WHERE ${scope} AND b.kind=$2 ORDER BY b.person,b.id`,[owner,kind]);
     return reply(200,{rows});
@@ -47,8 +47,8 @@ export async function qrManagement(pool,req,res,reply,user){
     }else{
       if(typeof data.person!=='string'||!data.person.trim()||data.person.length>128||!Array.isArray(data.devices)||!data.devices.length||data.devices.some(d=>typeof d!=='string'))throw new HttpError(400,'invalid_input');
       const ids=[...new Set(data.devices)];
-      const allowed=await db.query(`SELECT d.id FROM devices d WHERE d.id=ANY($2::text[]) AND
-        ($1::text IS NULL OR EXISTS(SELECT 1 FROM user_devices u WHERE u.user_id=$1 AND u.device_id=d.id)) ORDER BY d.id FOR SHARE`,[owner,ids]);
+      const allowed=await db.query(`SELECT d.id FROM devices d WHERE d.id=ANY($2::text[]) AND d.deleted_at IS NULL AND
+        ($1::text IS NULL OR EXISTS(SELECT 1 FROM site_device_access u WHERE u.user_id=$1 AND u.device_id=d.id)) ORDER BY d.id FOR SHARE`,[owner,ids]);
       if(allowed.rowCount!==ids.length)throw new HttpError(403,'forbidden');
       if(data.action==='register'){
         if(card&&(typeof data.code!=='string'||!data.code.trim()||data.code.length>128))throw new HttpError(400,'invalid_card');
