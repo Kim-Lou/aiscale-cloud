@@ -29,9 +29,12 @@ export function makeServer(pool, { preview = false, adminOrigin = '' } = {}) {
         await activateDevicePairing(pool, req, reply);
         return;
       }
+      const qrSnapshot = req.url === '/api/v2/device/qr-snapshot';
       const heartbeat = req.url === '/api/v2/device/heartbeat';
-      const badgeKind = req.url === '/api/v2/device/verify-card' ? 'card' : req.url === '/api/v2/device/verify-qr' ? 'qr' : null;
-      if (req.method !== 'POST' || (!badgeKind && !heartbeat && req.url !== '/api/v2/weighing-events')) {
+      const qrSession = req.url === '/api/v2/device/verify-qr-session';
+      const badgeKind = req.url === '/api/v2/device/verify-card' ? 'card'
+        : (qrSession || req.url === '/api/v2/device/verify-qr') ? 'qr' : null;
+      if (req.method !== 'POST' || (!badgeKind && !heartbeat && !qrSnapshot && req.url !== '/api/v2/weighing-events')) {
         throw new HttpError(404, 'not_found');
       }
       const token = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization ?? '')?.[1];
@@ -47,22 +50,53 @@ export function makeServer(pool, { preview = false, adminOrigin = '' } = {}) {
         reply(200, rows[0]);
         return;
       }
-      const { rowCount } = await pool.query(
-        'SELECT 1 FROM devices WHERE token_sha256 = $1 AND enabled', [tokenHash],
-      );
-      if (!rowCount) throw new HttpError(401, 'invalid_device');
-      if(badgeKind){
-        const chunks=[];let size=0;
-        for await(const chunk of req){size+=chunk.length;if(size>4096)throw new HttpError(413,'too_large');chunks.push(chunk);}
-        let code;
-        try{code=JSON.parse(Buffer.concat(chunks)).code;}catch{}
-        if(typeof code!=='string'||!code.length)throw new HttpError(400,'invalid_input');
-        const {rows}=await pool.query(`SELECT b.person FROM devices d JOIN qr_devices x ON x.device_id=d.id
-          JOIN qr_badges b ON x.badge=b.id LEFT JOIN platform_users p ON b.creator=p.id
-          WHERE d.token_sha256=$1 AND d.enabled AND b.kind=$3 AND b.token=$2 AND b.enabled
-          AND (b.kind='card' OR p.admin OR EXISTS(SELECT 1 FROM site_device_access u WHERE u.user_id=b.creator AND u.device_id=d.id))`,[tokenHash,code,badgeKind]);
-        if(!rows.length)throw new HttpError(403,badgeKind+'_denied');
-        reply(200,rows[0]);return;
+      if (qrSnapshot || badgeKind) {
+        let code = null;
+        if (qrSnapshot) {
+          req.resume();
+        } else {
+          const chunks = [];
+          let size = 0;
+          for await (const chunk of req) {
+            size += chunk.length;
+            if (size > 4096) throw new HttpError(413, 'too_large');
+            chunks.push(chunk);
+          }
+          try { code = JSON.parse(Buffer.concat(chunks)).code; } catch {}
+          if (typeof code !== 'string' || !code.length) throw new HttpError(400, 'invalid_input');
+        }
+        const { rows: [result] } = await pool.query(`
+          WITH device AS (
+            SELECT id, station_id, max_weight_g FROM devices WHERE token_sha256=$1 AND enabled
+          ), allowed AS (
+            SELECT b.id::text AS user_id, b.person, b.token, d.station_id
+            FROM device d JOIN qr_devices x ON x.device_id=d.id
+            JOIN qr_badges b ON x.badge=b.id LEFT JOIN platform_users p ON b.creator=p.id
+            WHERE b.kind=$3 AND b.enabled AND ($2::text IS NULL OR b.token=$2)
+              AND (b.kind='card' OR p.admin OR EXISTS(
+                SELECT 1 FROM site_device_access u WHERE u.user_id=b.creator AND u.device_id=d.id))
+          ), operators AS (
+            INSERT INTO station_users (station_id, user_id)
+            SELECT a.station_id, a.user_id FROM allowed a
+            WHERE $4::boolean AND NOT EXISTS (
+              SELECT 1 FROM station_users u WHERE u.station_id=a.station_id AND u.user_id=a.user_id)
+            ON CONFLICT DO NOTHING
+          )
+          SELECT d.id AS device_id, d.station_id, d.max_weight_g,
+                 COALESCE((SELECT json_agg(json_build_object('user_id', user_id, 'person', person,
+                   'token', token)) FROM allowed), '[]') AS badges
+          FROM device d`, [tokenHash, code, badgeKind ?? 'qr', qrSession || qrSnapshot]);
+        if (!result) throw new HttpError(401, 'invalid_device');
+        const { badges, ...device } = result;
+        if (qrSnapshot) {
+          reply(200, { ...device, badges: badges.map(({ token, ...badge }) =>
+            ({ ...badge, digest: sha256(token) })) });
+          return;
+        }
+        if (!badges.length) throw new HttpError(403, badgeKind + '_denied');
+        const { person, user_id } = badges[0];
+        reply(200, qrSession ? { person, user_id, ...device } : { person });
+        return;
       }
       const event = validateUpload(await parseUpload(req));
       const result = await commitEvent(pool, tokenHash, event);

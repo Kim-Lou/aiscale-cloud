@@ -71,6 +71,26 @@ test('device pairing, credential revocation and a new device enrollment at anoth
     assert.equal(await connectionStatus(), 'never');
     assert.equal((await heartbeat(old)).status, 200);
     assert.equal(await connectionStatus(), 'online');
+    const qrCode = randomBytes(32).toString('base64url');
+    const { rows: [badge] } = await db.query(
+      "INSERT INTO qr_badges (token, person, creator) VALUES ($1, 'Bench operator', 'admin') RETURNING id", [qrCode]);
+    await db.query('INSERT INTO qr_devices VALUES ($1, $2)', [badge.id, device_id]);
+    const snapshot = () => call('/api/v2/device/qr-snapshot', {}, '', old);
+    const verify = () => call('/api/v2/device/verify-qr-session', { code: qrCode }, '', old);
+    const list = await snapshot();
+    assert.equal(list.status, 200);
+    assert.deepEqual(await list.json(), {
+      device_id, station_id, max_weight_g: 50000,
+      badges: [{ user_id: badge.id, person: 'Bench operator', digest: sha256(qrCode) }],
+    });
+    assert.equal((await (await verify()).json()).user_id, badge.id);
+    assert.equal((await db.query('SELECT 1 FROM station_users WHERE station_id=$1 AND user_id=$2',
+      [station_id, badge.id])).rowCount, 1);
+    await db.query('UPDATE qr_badges SET enabled=false WHERE id=$1', [badge.id]);
+    assert.equal((await verify()).status, 403);
+    assert.deepEqual((await (await snapshot()).json()).badges, []);
+    assert.equal((await call('/api/v2/device/qr-snapshot', {}, '', randomBytes(32).toString('hex'))).status, 401);
+
     await db.query("UPDATE devices SET last_seen_at=clock_timestamp()-interval '4 minutes 59 seconds' WHERE id=$1", [device_id]);
     assert.equal(await connectionStatus(), 'online');
     await db.query("UPDATE devices SET last_seen_at=clock_timestamp()-interval '5 minutes' WHERE id=$1", [device_id]);
@@ -160,14 +180,14 @@ edge.pair(config, "", True)
     const sourceKey = (await (await redeem((await rotation.json()).pairing_code)).json()).device_token;
     assert.equal((await activate(sourceKey)).status, 200);
     const image = jpeg.encode({ data: Buffer.from([1, 2, 3, 255]), width: 1, height: 1 }).data;
-    const upload = async (id, site, key, eventId = randomUUID()) => {
+    const upload = async (id, site, key, eventId = randomUUID(), user = 'admin', mode = 'online') => {
       const body = new FormData();
       body.append('metadata', JSON.stringify({
-        schema_version: 2, event_id: eventId, device_id: id, station_id: site, user_id: 'admin',
+        schema_version: 2, event_id: eventId, device_id: id, station_id: site, user_id: user,
         scanned_at: '2026-12-06T00:00:00Z', weighed_at: '2026-12-06T00:00:01Z',
         photo_requested_at: '2026-12-06T00:00:00Z', photo_received_at: '2026-12-06T00:00:01Z',
         weight_g: 1234, photo_sha256: sha256(image), photo_size_bytes: image.length,
-        identity_mode: 'online', identity_revision: '1', calibration_revision: '1', config_revision: '1',
+        identity_mode: mode, identity_revision: '1', calibration_revision: '1', config_revision: '1',
       }));
       body.append('image', new Blob([image], { type: 'image/jpeg' }), 'photo.jpg');
       return fetch(origin + '/api/v2/weighing-events', {
@@ -175,9 +195,12 @@ edge.pair(config, "", True)
       });
     };
     const oldEvent = randomUUID();
-    const firstUpload = await upload(device_id, station_id, sourceKey, oldEvent);
+    const firstUpload = await upload(device_id, station_id, sourceKey, oldEvent, badge.id, 'offline');
     assert.equal(firstUpload.status, 201);
     const oldRecord = (await firstUpload.json()).record_id;
+    const replay = await upload(device_id, station_id, sourceKey, oldEvent, badge.id, 'offline');
+    assert.equal(replay.status, 200);
+    assert.equal((await replay.json()).record_id, oldRecord);
     assert.equal((await call('/manage/devices/delete', { device_id }, cookie)).status, 200);
     assert.equal((await call('/manage/device-pairings', { ...registration, station_id: destination }, cookie)).status, 409);
     assert.equal((await heartbeat(sourceKey)).status, 401);
