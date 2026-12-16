@@ -1,10 +1,22 @@
 import { createHmac } from 'node:crypto';
+import { readJson } from './accounts.js';
 import { activateDevicePairing, redeemDevicePairing } from './device-pairing.js';
 import {startClassifier} from './classifier.js';
 import { createServer } from 'node:http';
 import pg from 'pg';
 import { createPreview } from './preview.js';
 import { commitEvent, HttpError, parseUpload, sha256, validateUpload } from './ingest.js';
+
+async function heartbeatVersion(req) {
+  // Older clients send an empty body. Optional metadata must not suppress liveness.
+  try {
+    const { edge_version: version } = await readJson(req, 1024);
+    return typeof version === 'string' && /^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$/.test(version) ? version : null;
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 400) return null;
+    throw error;
+  }
+}
 
 export function makeServer(pool, { preview = false, adminOrigin = '' } = {}) {
   const servePreview = preview ? createPreview(pool, adminOrigin) : null;
@@ -16,7 +28,7 @@ export function makeServer(pool, { preview = false, adminOrigin = '' } = {}) {
     try {
       if (servePreview && await servePreview(req, res, reply)) return;
       if (req.method === 'GET' && req.url === '/healthz') {
-        await pool.query('SELECT 1 FROM schema_migrations WHERE version = 1').then(({ rowCount }) => {
+        await pool.query('SELECT 1 FROM schema_migrations WHERE version = 19').then(({ rowCount }) => {
           if (!rowCount) throw new Error('schema not migrated');
         });
         reply(200, { status: 'ok' });
@@ -44,10 +56,11 @@ export function makeServer(pool, { preview = false, adminOrigin = '' } = {}) {
       if (!token) throw new HttpError(401, 'invalid_device');
       const tokenHash = sha256(token);
       if (heartbeat) {
-        req.resume();
+        const version = await heartbeatVersion(req);
         const { rows } = await pool.query(
-          'UPDATE devices SET last_seen_at = clock_timestamp() WHERE token_sha256 = $1 AND enabled RETURNING id AS device_id, last_seen_at',
-          [tokenHash],
+          `UPDATE devices SET last_seen_at = clock_timestamp(), edge_version = COALESCE($2, edge_version)
+           WHERE token_sha256 = $1 AND enabled RETURNING id AS device_id, last_seen_at, edge_version`,
+          [tokenHash, version],
         );
         if (!rows.length) throw new HttpError(401, 'invalid_device');
         reply(200, rows[0]);

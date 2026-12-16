@@ -99,7 +99,8 @@ export async function activateDevicePairing(pool, req, reply) {
     );
     if (!pairing.rowCount) throw new HttpError(401, 'invalid_pairing');
     const { rows: [activated] } = await client.query(
-      `UPDATE devices SET token_sha256=$2,enabled=true,deleted_at=NULL,key_activated_at=clock_timestamp(),last_seen_at=NULL
+      `UPDATE devices SET token_sha256=$2,enabled=true,deleted_at=NULL,key_activated_at=clock_timestamp(),
+       last_seen_at=NULL,edge_version=NULL
        WHERE id=$1 RETURNING id AS device_id,key_activated_at AS activated_at`, [device, hash],
     );
     await audit(client, device, 'activate', device);
@@ -119,7 +120,7 @@ export async function deleteDevicePairing(pool, req, reply, user) {
   await transaction(pool, async client => {
     const result = await client.query(
       `UPDATE devices SET enabled=false,deleted_at=clock_timestamp(),key_activated_at=NULL,
-       last_seen_at=NULL,token_sha256=$2 WHERE id=$1 RETURNING id`, [device, sha256(randomBytes(32))],
+       last_seen_at=NULL,edge_version=NULL,token_sha256=$2 WHERE id=$1 RETURNING id`, [device, sha256(randomBytes(32))],
     );
     if (!result.rowCount) throw new HttpError(404, 'not_found');
     await client.query('DELETE FROM device_pairings WHERE device_id=$1', [device]);

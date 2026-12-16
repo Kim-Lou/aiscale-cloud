@@ -93,6 +93,10 @@ export async function migrate(pool) {
       await client.query(await readFile(new URL('../migrations/018_pending_cards.sql', import.meta.url), 'utf8'));
       await client.query('INSERT INTO schema_migrations VALUES (18)');
     }
+    if (!(await client.query('SELECT 1 FROM schema_migrations WHERE version=19')).rowCount) {
+      await client.query(await readFile(new URL('../migrations/019_device_edge_version.sql', import.meta.url), 'utf8'));
+      await client.query('INSERT INTO schema_migrations VALUES (19)');
+    }
     await client.query('INSERT INTO waste_types(id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING',
       [Object.keys(wasteTypes)]);
     await client.query('COMMIT');

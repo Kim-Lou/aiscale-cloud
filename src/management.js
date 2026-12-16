@@ -4,7 +4,7 @@ import { HttpError } from './ingest.js';
 
 const lists = {
   stations: "SELECT id, COALESCE(NULLIF(name, ''), id) AS name, address, manager, contact, owner_user_id, (SELECT name FROM platform_users WHERE id=owner_user_id) AS owner_name FROM stations ORDER BY name,id",
-  devices: `SELECT d.id,d.name,d.enabled,d.last_seen_at,d.key_activated_at,d.station_id,
+  devices: `SELECT d.id,d.name,d.enabled,d.last_seen_at,d.edge_version,d.key_activated_at,d.station_id,
     (SELECT COALESCE(NULLIF(s.name, ''), s.id) FROM stations s WHERE s.id=d.station_id) AS station_name,
     CASE
       WHEN NOT d.enabled THEN 'offline'

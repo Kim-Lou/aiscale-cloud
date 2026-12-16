@@ -49,7 +49,7 @@ test('device pairing, credential revocation and a new device enrollment at anoth
     const issue = () => call('/manage/device-pairings', registration, cookie);
     const redeem = code => call('/api/v2/device/pair', { device_id, pairing_code: code });
     const activate = token => call('/api/v2/device/pair/activate', { device_id }, '', token);
-    const heartbeat = token => call('/api/v2/device/heartbeat', {}, '', token);
+    const heartbeat = (token, body) => call('/api/v2/device/heartbeat', body, '', token);
 
     assert.equal((await call('/manage/device-pairings', registration)).status, 401);
     const first = await issue();
@@ -63,14 +63,36 @@ test('device pairing, credential revocation and a new device enrollment at anoth
     const activated = await activate(old);
     assert.equal(activated.status, 200);
     assert.deepEqual(await (await activate(old)).json(), await activated.json());
-    const connectionStatus = async () => {
+    const listedDevice = async () => {
       const response = await fetch(origin + '/manage/devices', { headers: { cookie } });
       assert.equal(response.status, 200);
-      return (await response.json()).rows.find(device => device.id === device_id).connection_status;
+      return (await response.json()).rows.find(device => device.id === device_id);
     };
+    const connectionStatus = async () => (await listedDevice()).connection_status;
     assert.equal(await connectionStatus(), 'never');
     assert.equal((await heartbeat(old)).status, 200);
     assert.equal(await connectionStatus(), 'online');
+    assert.equal((await listedDevice()).edge_version, null);
+    const versioned = await heartbeat(old, { edge_version: '1.3.31', device_id: 'other-device' });
+    assert.equal(versioned.status, 200);
+    const receipt = await versioned.json();
+    assert.equal(receipt.device_id, device_id);
+    assert.equal(receipt.edge_version, '1.3.31');
+    assert.equal((await listedDevice()).edge_version, '1.3.31');
+    assert.equal((await activate(old)).status, 200);
+    await migrate(db);
+    for (const body of [undefined, {}, null, { edge_version: 1 }, { edge_version: ['1.2.3'] },
+      { edge_version: '1.2' }, { edge_version: '1234567.8.9' }, { edge_version: '<script>' }]) {
+      const legacy = await heartbeat(old, body);
+      assert.equal(legacy.status, 200);
+      assert.equal((await legacy.json()).edge_version, '1.3.31');
+    }
+    assert.equal((await heartbeat(old, { edge_version: '1'.repeat(1024) })).status, 413);
+    assert.equal((await heartbeat(randomBytes(32).toString('hex'), { edge_version: '9.9.9' })).status, 401);
+    assert.equal((await listedDevice()).edge_version, '1.3.31');
+    // Rollbacks report the version actually running, even when it is lower.
+    assert.equal((await heartbeat(old, { edge_version: '1.3.30' })).status, 200);
+    assert.equal((await listedDevice()).edge_version, '1.3.30');
     const qrCode = randomBytes(32).toString('base64url');
     const { rows: [badge] } = await db.query(
       "INSERT INTO qr_badges (token, person, creator) VALUES ($1, 'Bench operator', 'admin') RETURNING id", [qrCode]);
@@ -95,6 +117,7 @@ test('device pairing, credential revocation and a new device enrollment at anoth
     assert.equal(await connectionStatus(), 'online');
     await db.query("UPDATE devices SET last_seen_at=clock_timestamp()-interval '5 minutes' WHERE id=$1", [device_id]);
     assert.equal(await connectionStatus(), 'offline');
+    assert.equal((await listedDevice()).edge_version, '1.3.30');
     assert.equal((await heartbeat(old)).status, 200);
     assert.equal(await connectionStatus(), 'online');
     assert.equal((await db.query('SELECT user_id FROM site_device_access WHERE device_id=$1', [device_id])).rows[0].user_id, 'admin');
@@ -128,6 +151,9 @@ else:
     raise AssertionError("expected lost activation reply")
 edge.post = original_post
 edge.pair(config, "", True)
+assert edge.heartbeat(config, True)["edge_version"] is None
+receipt = edge.heartbeat(config, True, edge_version="1.3.31")
+assert receipt["edge_version"] == "1.3.31"
 `;
       const child = spawn('python3', ['-B', '-c', simulateLostReply, fileURLToPath(edge), config], {
         stdio: ['pipe', 'ignore', 'inherit'],
@@ -136,18 +162,21 @@ edge.pair(config, "", True)
       assert.equal((await once(child, 'exit'))[0], 0);
       const tokenFile = join(config, 'device-token');
       assert.equal((await stat(tokenFile)).mode & 0o777, 0o600);
-      await verifyReplacement((await readFile(tokenFile, 'utf8')).trim());
+      await verifyReplacement((await readFile(tokenFile, 'utf8')).trim(), '1.3.31');
     } else {
       const next = (await (await redeem(code)).json()).device_token;
       assert.equal((await activate(next)).status, 200);
       await verifyReplacement(next);
     }
 
-    async function verifyReplacement(next) {
-      assert.equal((await heartbeat(old)).status, 401);
-      assert.equal((await heartbeat(next)).status, 200);
+    async function verifyReplacement(next, initialVersion = null) {
+      assert.equal((await heartbeat(old, { edge_version: '3.0.0' })).status, 401);
+      assert.equal((await listedDevice()).edge_version, initialVersion);
+      assert.equal((await heartbeat(next, { edge_version: '2.0.0' })).status, 200);
+      assert.equal((await listedDevice()).edge_version, '2.0.0');
       const outstanding = (await (await issue()).json()).pairing_code;
       assert.equal((await call('/manage/devices/delete', { device_id }, cookie)).status, 200);
+      assert.equal((await db.query('SELECT edge_version FROM devices WHERE id=$1', [device_id])).rows[0].edge_version, null);
       assert.equal((await heartbeat(next)).status, 401);
       assert.equal((await activate(next)).status, 401);
       assert.equal((await redeem(outstanding)).status, 401);
@@ -212,7 +241,7 @@ edge.pair(config, "", True)
     assert.equal(newExchange.status, 200);
     const { device_token: destinationKey } = await newExchange.json();
     assert.equal((await call('/api/v2/device/pair/activate', { device_id: newDevice }, '', destinationKey)).status, 200);
-    assert.equal((await heartbeat(destinationKey)).status, 200);
+    assert.equal((await heartbeat(destinationKey, { edge_version: '1.3.31' })).status, 200);
     assert.equal((await upload(device_id, station_id, destinationKey, oldEvent)).status, 403);
     const nextUpload = await upload(newDevice, destination, destinationKey);
     assert.equal(nextUpload.status, 201);
@@ -223,7 +252,9 @@ edge.pair(config, "", True)
       [sourceMember, oldRecord, newRecord, []],
       [destinationMember, newRecord, oldRecord, [newDevice]],
     ]) {
-      assert.deepEqual((await (await get('/manage/devices', member)).json()).rows.map(row => row.id), ownDevices);
+      const visible = (await (await get('/manage/devices', member)).json()).rows;
+      assert.deepEqual(visible.map(row => row.id), ownDevices);
+      assert.deepEqual(visible.map(row => row.edge_version), ownDevices.map(() => '1.3.31'));
       assert.deepEqual((await (await get('/preview/events', member)).json()).records.map(row => row.record_id), [ownRecord]);
       assert.equal((await get('/preview/events/' + ownRecord, member)).status, 200);
       assert.equal((await get('/preview/events/' + ownRecord + '/photo', member)).status, 200);
