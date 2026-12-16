@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 ROOT = Path(__file__).resolve().parent
 STATE = ROOT / ".aiscale-releases"
@@ -17,10 +18,23 @@ REPO = "https://github.com/Kim-Lou/aiscale-cloud.git"
 DIRS = ("src", "config", "migrations", "preview", "classifier")
 
 
+LOG = STATE / "release.log"
+stage = "检查服务"
+
+
+def progress(label):
+    global stage
+    stage = label
+    print(label + "…", flush=True)
+
+
 def run(*args, capture=False, **kwargs):
     if capture:
         kwargs["stdout"] = subprocess.PIPE
-    result = subprocess.run(args, check=True, **kwargs)
+    with LOG.open("a") as log:
+        print(time.strftime("%F %T"), stage, *args, file=log, flush=True)
+        kwargs.setdefault("stdout", log)
+        result = subprocess.run(args, check=True, stderr=log, **kwargs)
     if capture:
         return result.stdout.decode().strip()
 
@@ -57,16 +71,44 @@ def live():
         if mounts.get("/app/" + name) != (str(Path(source)/name) if source else None):
             raise RuntimeError("挂载布局不匹配，无法安全回退")
     return dict(source=source, image=info["Image"],
-                health=info["State"].get("Health", {}).get("Status"))
+                health=(info["State"].get("Health", {}).get("Status")
+                        if info["State"]["Running"] else info["State"]["Status"]))
 
 
 def describe(item):
-    return f'{item["commit"]}  {item["source"] or "镜像内置"}  {item["image"]}'
+    return "初始版本" if item["commit"] == "baseline" else item["commit"][:7]
 
 
-def activate(item):
+def status(current, history):
+    health = {"healthy": "正常", "starting": "启动中", "unhealthy": "异常",
+              "exited": "已停止", "restarting": "重启中"}
+    print("AIScale Cloud")
+    print("运行状态：" + health.get(current["health"], "待确认"))
+    match = next((i for i in reversed(history) if i["source"] == current["source"]
+                  and i["id"] == current["image"]), None)
+    print("当前版本：" + (describe(match) if match else "未登记"))
+    if match:
+        print("版本记录时间：" + match["time"])
+    if PENDING.exists():
+        print("切换未完成，请执行 sudo ./rollback.sh 恢复")
+    elif history and match != history[-1]:
+        print("运行版本与记录不一致，已暂停回滚")
+    elif len(history) > 1:
+        print("上一版本：" + describe(history[-2]))
+        print("支持回滚：是")
+        if len(history) > 2:
+            print("更早版本：" + " → ".join(describe(i) for i in reversed(history[:-2])))
+    else:
+        print("支持回滚：否（暂无上一版本）")
+
+
+def activate(item, steps=None):
+    if steps:
+        progress(steps[0])
     compose(item, "up", "-d", "--no-deps", "--no-build", "--pull", "never",
             "--force-recreate", "--wait", "--wait-timeout", "120", "app")
+    if steps:
+        progress(steps[1])
     actual = live()
     if actual["source"] != item["source"] or actual["health"] != "healthy" or \
             actual["image"] != item["id"]:
@@ -81,7 +123,8 @@ def backup(item, folder):
     with dump.open("rb") as data:
         compose(item, "exec", "-T", "db", "pg_restore", "--list",
                 stdin=data, stdout=subprocess.DEVNULL)
-    print("已检查备份目录", dump, flush=True)
+    with LOG.open("a") as log:
+        print("已检查备份目录", dump, file=log)
 
 
 def main(action):
@@ -104,11 +147,11 @@ def main(action):
             return
         if action != "version":
             raise RuntimeError("请先执行 rollback.sh")
+    if action != "version":
+        progress("[1/5] 检查当前服务和最新版本" if action == "update" else "[1/3] 检查回滚版本")
     current = live()
     if action == "version":
-        print("实际运行", current)
-        for item in reversed(history):
-            print(item["time"], describe(item))
+        status(current, history)
         return
     if current["health"] != "healthy" and action == "update":
         raise RuntimeError("当前应用未就绪，暂停更新")
@@ -135,11 +178,13 @@ def main(action):
         run("git", "clone", "--depth", "1", "--branch", "main", REPO, source)
         commit = run("git", "-C", source, "rev-parse", "HEAD", capture=True)
         if commit == old["commit"]:
-            print("已是当前版本", commit)
+            print("已是最新版", commit[:7])
             return
         target = dict(old, source=str(source), commit=commit)
         compose(target, "config", "-q")
+        progress("[2/5] 备份并检查数据库")
         backup(old, folder)
+        progress("[3/5] 更新数据库结构")
         compose(target, "run", "--rm", "--no-deps", "--pull", "never", "migrate")
     else:
         if len(history) < 2:
@@ -149,7 +194,9 @@ def main(action):
     target["time"] = time.strftime("%F %T")
     save(PENDING, history)
     try:
-        activate(target)
+        steps = ("[4/5] 启动新版并等待就绪", "[5/5] 核对版本和健康状态") if action == "update" else (
+            "[2/3] 启动上一版并等待就绪", "[3/3] 核对版本和健康状态")
+        activate(target, steps)
         save(INDEX, history + [target] if action == "update" else history[:-1])
     except BaseException:
         print("切换失败，正在恢复", describe(old), file=sys.stderr)
@@ -158,13 +205,21 @@ def main(action):
         print("已恢复原应用", file=sys.stderr)
         raise
     PENDING.unlink()
-    print("切换成功", describe(target))
+    print("更新成功" if action == "update" else "回滚成功", describe(old), "→", describe(target))
 
 
 if __name__ == "__main__":
     try:
         main(Path(sys.argv[0]).stem)
-    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+    except BlockingIOError:
+        sys.exit("已有操作正在执行，请稍后重试")
+    except Exception as error:
+        try:
+            with LOG.open("a") as log:
+                traceback.print_exc(file=log)
+        except OSError:
+            sys.exit("无法写入日志，请检查磁盘空间和目录权限")
         if PENDING.exists():
-            print("恢复尚未完成，请检查日志后执行 rollback.sh", file=sys.stderr)
-        sys.exit(str(error))
+            print("恢复尚未完成，请检查日志后执行 sudo ./rollback.sh", file=sys.stderr)
+        reason = str(error) if isinstance(error, RuntimeError) else stage + "失败"
+        sys.exit(reason + "。查看详情：sudo tail -n 40 .aiscale-releases/release.log")
