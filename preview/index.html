@@ -164,7 +164,7 @@ function render(){
    content.innerHTML='<form id="login">'+input('id',t('账户'),'text','required autocomplete="username" maxlength="128"')+passwordField(t(setup?'新密码（至少12个字符）':'密码'),setup?'required minlength="12" maxlength="128" autocomplete="new-password"':'required autocomplete="current-password"')+'<button class="primary">'+title+'</button></form>';
    return;
  }
- nav.innerHTML=(viewer.admin?[4,0,5,6,1,2,3]:[4,0,1]).map(i=>'<button data-page="'+i+'" aria-current="'+(page===i?'page':'false')+'" class="'+(page===i?'active':'')+'">'+menuIcon(i)+t(pages[i])+'</button>').join('');
+ nav.innerHTML=(viewer.admin?[4,0,5,1,2,3,6]:[4,0,1]).map(i=>'<button data-page="'+i+'" aria-current="'+(page===i?'page':'false')+'" class="'+(page===i?'active':'')+'">'+menuIcon(i)+t(pages[i])+'</button>').join('');
  document.querySelector('#title').textContent=t(pages[page]);
  document.querySelector('#model-status').hidden=true;
  if(page===6){loadBinCatalog();return;}
