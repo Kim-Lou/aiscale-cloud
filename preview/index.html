@@ -104,8 +104,8 @@ async function listRows(){
    if(page!==6 || request!==listRequest || !output.isConnected)return;
    const matches=bins.filter(bin=>[bin.id,...binDimensions.map(([key])=>bin[key])]
      .some(value=>value!=null&&String(value).toLowerCase().includes(q)));
-   output.innerHTML=table([t('桶容量'),...binDimensions.map(([,label])=>t(label)),t('参考图片'),t('操作')],
-     matches.map((bin,index)=>[esc(bin.id),...binDimensions.map(([key])=>bin[key]==null?'—':esc(String(bin[key]))),
+   output.innerHTML=table([t('桶容量'),t('空桶重量（kg）'),...binDimensions.map(([,label])=>t(label)),t('参考图片'),t('操作')],
+     matches.map((bin,index)=>[esc(bin.id),bin.tare_g==null?'—':(bin.tare_g/1000).toFixed(3),...binDimensions.map(([key])=>bin[key]==null?'—':esc(String(bin[key]))),
        bin.has_image?'<a class="bin-photo" target="_blank" rel="noopener" href="'+binImageUrl(bin.id)+'"><img loading="lazy" src="'+binImageUrl(bin.id)+'" alt="'+t('参考图片')+' '+esc(bin.id)+'"></a>':'—',
        '<button type="button" data-bin-index="'+index+'">'+t('编辑')+'</button>']),q);
    for(const button of output.querySelectorAll('[data-bin-index]')){
@@ -205,6 +205,7 @@ function render(){
 }
 Object.assign(english, {
  '料桶规格':'Bin type','新增桶型':'Add bin type','编辑桶型':'Edit bin type',
+ '空桶重量（kg）':'Tare weight (kg)','留空时不计算净重':'Leave blank to skip net weight calculation',
  '容量（L）':'Capacity (L)','长度（mm）':'Length (mm)','宽度（mm）':'Width (mm)',
  '高度（mm）':'Height (mm)','参考图片':'Reference photo','更换图片':'Replace photo',
  '移除现有图片':'Remove existing photo','该容量已存在':'This capacity already exists',
@@ -239,6 +240,9 @@ function editBin(bin){
  dialog.setAttribute('aria-labelledby','bin-editor-title');
  dialog.innerHTML='<h2 id="bin-editor-title">'+t(bin?'编辑桶型':'新增桶型')+'</h2><form>'+
    input('capacity',t('容量（L）'),'number','required min="1" max="9999" step="1" '+(bin?'readonly value="'+esc(bin.id.slice(0,-1))+'"':''))+
+   input('tare_kg',t('空桶重量（kg）'),'number','min="0.001" max="2147483.647" step="0.001" value="'+
+     (bin?.tare_g==null?'':(bin.tare_g/1000).toFixed(3))+'"')+
+   '<small>'+t('留空时不计算净重')+'</small>'+
    '<div class="bin-dimensions">'+binDimensions.map(([key,label])=>input(key,t(label),'number',
      'min="1" max="10000" step="1" value="'+(bin?.[key]??'')+'"')).join('')+'</div>'+
    (bin?.has_image?'<img class="bin-current-photo" src="'+binImageUrl(bin.id)+'" alt="'+t('参考图片')+'">':'')+
@@ -254,6 +258,8 @@ function editBin(bin){
    alert.textContent='';
    const data=new FormData(form);
    const payload={action:bin?'update':'create',id:String(data.get('capacity'))+'L'};
+   const tare=data.get('tare_kg');
+   payload.tare_g=tare===''?null:Math.round(Number(tare)*1000);
    for(const [key] of binDimensions)payload[key]=data.get(key)===''?null:Number(data.get(key));
    const completed=binDimensions.filter(([key])=>payload[key]!==null).length;
    if(completed!==0 && completed!==3){alert.textContent=t('请填写全部三个尺寸，或全部留空');return;}

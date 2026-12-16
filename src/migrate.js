@@ -42,6 +42,15 @@ export async function migrate(pool) {
     }
     if (!(await client.query('SELECT 1 FROM schema_migrations WHERE version=8')).rowCount) {
       await client.query(await readFile(new URL('../migrations/008_bin_catalog.sql', import.meta.url), 'utf8'));
+      // Seed only when the catalog is created. Later releases preserve operator edits, including null.
+      for (const [type, grams] of Object.entries(binTareGrams)) {
+        if (grams !== null && (!Number.isSafeInteger(grams) || grams <= 0 || grams > 2147483647)) {
+          throw new Error('Invalid empty-bin weight in grams for ' + type);
+        }
+        await client.query(`INSERT INTO bin_types(id,tare_g) VALUES ($1,$2)
+          ON CONFLICT(id) DO UPDATE SET tare_g=EXCLUDED.tare_g
+          WHERE bin_types.tare_g IS DISTINCT FROM EXCLUDED.tare_g`, [type, grams]);
+      }
       await client.query('INSERT INTO schema_migrations VALUES (8)');
     }
     if (!(await client.query('SELECT 1 FROM schema_migrations WHERE version=9')).rowCount) {
@@ -86,14 +95,6 @@ export async function migrate(pool) {
     }
     await client.query('INSERT INTO waste_types(id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING',
       [Object.keys(wasteTypes)]);
-    for (const [type, grams] of Object.entries(binTareGrams)) {
-      if (grams !== null && (!Number.isSafeInteger(grams) || grams <= 0 || grams > 2147483647)) {
-        throw new Error('Invalid empty-bin weight in grams for ' + type);
-      }
-      await client.query(`INSERT INTO bin_types(id,tare_g) VALUES ($1,$2)
-        ON CONFLICT(id) DO UPDATE SET tare_g=EXCLUDED.tare_g
-        WHERE bin_types.tare_g IS DISTINCT FROM EXCLUDED.tare_g`, [type, grams]);
-    }
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK');

@@ -73,10 +73,10 @@ test('PostgreSQL ingest, replay, tenant isolation and atomic rollback', async ()
     assert.equal(saved.weight_g, metadata.weight_g);
     assert.equal(saved.weighed_at.toISOString(), '2026-11-29T00:00:01.000Z');
     await pool.query("INSERT INTO bin_types VALUES ('test-bin',234),('heavy',2000)");
-    await pool.query("UPDATE bin_types SET tare_g=100 WHERE id='120L'");
+    await pool.query("UPDATE bin_types SET tare_g=2100 WHERE id='120L'");
     await migrate(pool);
     const catalog=await pool.query("SELECT id,tare_g FROM bin_types WHERE id=ANY($1)",[Object.keys(binTareGrams)]);
-    assert.deepEqual(Object.fromEntries(catalog.rows.map(row=>[row.id,row.tare_g])),binTareGrams);
+    assert.deepEqual(Object.fromEntries(catalog.rows.map(row=>[row.id,row.tare_g])),{...binTareGrams,'120L':2100});
     const record=results[0][1].record_id;
     await assert.rejects(applyBinResult(pool,record,metadata.photo_sha256,'heavy'));
     await assert.rejects(applyBinResult(pool,record,'0'.repeat(64),'test-bin'));
