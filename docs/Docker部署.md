@@ -192,3 +192,39 @@ curl -fsS https://scale.qlzjgz.cn/healthz
 适用于应用依赖、基础镜像和模型均沿用在役版本的发布。在阿里云将指定 GitHub 提交检出到独立目录，保证容器可读。使用该提交中的 `docker/compose.source.yaml` 作为生产 Compose 的最后一个覆盖文件，并通过 `AISCALE_SOURCE_DIR` 传入检出的绝对路径。继续使用现有环境文件、Compose 项目和网络配置。
 
 发布顺序为校验 Compose 配置、备份并检查 PostgreSQL 备份、运行迁移，再仅重建应用容器。镜像沿用现有版本，应用容器以只读方式挂载新提交的源码目录。
+### 阿里云一键更新与回滚
+
+适用于已运行的 sg-nginx 部署，要求 Linux、Python 3.8+、Git 和支持 up --wait 的 Docker Compose v2+。仅发布与在役镜像依赖兼容、数据库迁移向后兼容的 main 提交。镜像、模型、依赖、网络或破坏性迁移变更须另行安排。先核对 main 的变更，确保部署目录仅受信任的管理员可写。
+
+首次安装或升级脚本时执行以下命令。保留服务器原有的 docker/.env、compose.yaml 和 compose.sg-nginx.yaml。
+
+```bash
+(
+  set -eu
+  cd /home/aiscale-cloud
+  repo=$(mktemp -d)
+  git clone --depth 1 --branch main https://github.com/Kim-Lou/aiscale-cloud.git "$repo"
+  sudo install -m 644 "$repo/docker/compose.source.yaml" docker/compose.source.yaml
+  for name in update rollback version; do
+    sudo install -m 755 "$repo/docker/release.py" "$name.sh"
+  done
+  sudo ./version.sh
+)
+```
+
+日常操作每次选择一条执行。
+
+```bash
+cd /home/aiscale-cloud
+sudo ./update.sh     # 更新至执行时的 main
+sudo ./version.sh    # 实际容器、健康状态和可回退的版本链，最新在前
+sudo ./rollback.sh   # 回退一级，连续调用继续向前回退
+```
+
+首次更新记录当前镜像和已有的源码挂载目录。镜像内置版本显示 baseline。请保留原挂载目录、运行镜像及 .aiscale-releases 下所有源码、历史和备份，定期检查磁盘空间。不要同时使用其他部署方式。更新锁防止脚本并发操作。
+
+更新前通过 pg_dump -Fc 备份 aiscale 库，用 pg_restore --list 检查归档目录，备份位于 .aiscale-releases/各次发布目录/before.dump。目录检查不能替代完整恢复演练。下载、备份或迁移失败时不切换应用。切换期间会短暂中断，脚本等待容器健康检查最多 120 秒并核对镜像和挂载。失败时尝试恢复切换前的应用，更新命令仍返回失败。若中断或恢复失败，排查磁盘、镜像和应用日志后用 rollback.sh 重试未完成的恢复。
+
+回滚不撤销迁移，也不覆盖新增称重记录。遇到不兼容迁移时需单独评估数据库恢复及新增数据保留。更新后仍需检查分类服务就绪并验证实际称重上传。
+
+本地验证可在已准备好 aiscale-cloud:local 和 postgres:16-bookworm 镜像的开发机运行 bash test/release.sh。测试使用独立 Compose 项目和临时数据库，模拟新版健康检查失败。
