@@ -1,6 +1,6 @@
 import { deleteDevicePairing, issueDevicePairing } from './device-pairing.js';
 import { correctEvent } from './correct-event.js';
-import { binTareGrams } from '../config/bin-types.js';
+import { manageBinCatalog } from './bin-catalog.js';
 import { wasteTypes } from '../config/waste-types.js';
 import {qrManagement} from './qr.js';
 import {auth,session,readPost} from './accounts.js';
@@ -45,6 +45,10 @@ export function createPreview(pool, adminOrigin = '') {
     if(!req.url.startsWith('/manage/')&&!req.url.startsWith('/preview/'))return false;
     const user=await session(pool,req);
     if(!user)throw new HttpError(401,'login_required');
+    if (req.url === '/manage/bin-types' || req.url.startsWith('/manage/bin-types/')) {
+      await manageBinCatalog(pool,req,res,reply,user);
+      return true;
+    }
     if (req.url === '/manage/devices/delete') {
       await deleteDevicePairing(pool, req, reply, user);
       return true;
@@ -79,7 +83,8 @@ export function createPreview(pool, adminOrigin = '') {
         ORDER BY weighed_at DESC, e.record_id DESC LIMIT 100
       `,[params.get('q')||'',params.get('start')||null,params.get('end')||null,user.admin?null:user.id,params.get('person')||'']);
       const health = await pool.query("SELECT EXISTS(SELECT 1 FROM classifier_health WHERE ready AND seen_at>now()-interval '1 minute') AS ready");
-      reply(200, { records: rows, modelReady:health.rows[0].ready, wasteTypes, binTypes:Object.keys(binTareGrams) });
+      const bins = await pool.query('SELECT id FROM bin_types ORDER BY length(id),id');
+      reply(200, { records: rows, modelReady:health.rows[0].ready, wasteTypes, binTypes:bins.rows.map(row=>row.id) });
       return true;
     }
     const match = recordPath.exec(req.url);

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash,randomBytes} from 'node:crypto';
 import {once} from 'node:events';
 import pg from 'pg';
+import jpeg from 'jpeg-js';
 import {makeServer} from '../src/server.js';
 import {migrate} from '../src/migrate.js';
 
@@ -41,6 +42,29 @@ test('account setup, site membership and isolation, QR assignment and password r
     assert.equal(login.status,200);
     const member=login.headers.get('set-cookie').split(';')[0];
     assert.equal((await call('/manage/users',null,member)).status,403);
+    const specs = '/manage/bin-types';
+    const photo = jpeg.encode({width:1,height:1,data:Buffer.from([0,255,0,255])}).data;
+    const bin = {id:'360L',action:'create',length_mm:700,width_mm:600,height_mm:1000,image:photo.toString('base64')};
+    assert.equal((await call(specs,null,member)).status,403);
+    assert.equal((await call(specs,bin,member)).status,403);
+    assert.equal((await call(specs,{...bin,image:'AAAA'},root)).status,400);
+    assert.equal((await call(specs,{...bin,width_mm:null},root)).status,400);
+    assert.equal((await call(specs,bin,root)).status,200);
+    assert.equal((await call(specs,bin,root)).status,409);
+    assert.equal((await call(specs+'/360L/image',null,member)).status,403);
+    await migrate(db);
+    const specList = await (await call(specs,null,root)).json();
+    assert.deepEqual(specList.bins.find(row=>row.id==='360L'),
+      {id:'360L',length_mm:700,width_mm:600,height_mm:1000,has_image:true});
+    assert.ok((await (await call('/preview/events',null,member)).json()).binTypes.includes('360L'));
+    const update = {id:'360L',action:'update',length_mm:701,width_mm:600,height_mm:1000};
+    assert.equal((await call(specs,update,root)).status,200);
+    const download = await call(specs+'/360L/image',null,root);
+    assert.equal(download.headers.get('content-type'),'image/jpeg');
+    assert.deepEqual(Buffer.from(await download.arrayBuffer()),photo);
+    assert.equal((await call(specs,{...update,image:null},root)).status,200);
+    assert.equal((await call(specs+'/360L/image',null,root)).status,404);
+
     assert.deepEqual((await (await call('/manage/devices',null,member)).json()).rows.map(d=>d.id),['d']);
     const record = '00000000-0000-4000-8000-000000000001';
     await db.query(`INSERT INTO weighing_events (device_id,station_id,event_id,record_id,user_id,weighed_at,weight_g,metadata,metadata_sha256)

@@ -1,10 +1,9 @@
 import { HttpError } from './ingest.js';
-import { binTareGrams } from '../config/bin-types.js';
 import { wasteTypes } from '../config/waste-types.js';
 
 export async function correctEvent(pool, user, id, input) {
   const { bin, waste, previousBin, previousWaste } = input;
-  if ((bin !== null && !Object.hasOwn(binTareGrams, bin)) ||
+  if ((bin !== null && (typeof bin !== 'string' || !/^[1-9][0-9]{0,3}L$/.test(bin))) ||
       (waste !== null && !Object.hasOwn(wasteTypes, waste)) ||
       (!bin && previousBin) || (!waste && previousWaste))
     throw new HttpError(400, 'invalid_input');

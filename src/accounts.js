@@ -7,10 +7,10 @@ export async function passwordHash(password){
   const salt=randomBytes(16).toString('hex');
   return salt+':'+(await derive(password,salt,64)).toString('hex');
 }
-export async function readPost(req){
+export async function readPost(req,limit=65536){
   const origin=req.aiscaleAdminOrigin || 'http://'+req.headers.host;
   if(req.method!=='POST'||req.headers.origin!==origin||req.headers['content-type']!=='application/json')throw new HttpError(403,'forbidden');
-  return readJson(req,65536);
+  return readJson(req,limit);
 }
 export async function readJson(req,limit){
   const chunks=[];let size=0;

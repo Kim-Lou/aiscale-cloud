@@ -7,7 +7,7 @@
   <main class="auth-main"><div class="auth-card"><h1 id="auth-title"></h1><div id="auth-fields"></div></div></main>
 </div>
 <script>
-const pages=['设备管理','扫码管理','刷卡管理','用户管理','称重历史','站点管理'];
+const pages=['设备管理','扫码管理','刷卡管理','用户管理','称重历史','站点管理','垃圾桶规格'];
 localStorage.removeItem('aiscale-cloud-demo-v1');
 let page=4, viewer=null, setup=false;
 async function loadSession(){
@@ -63,6 +63,7 @@ const menuIcons = [
   '<path d="M5 3h14v18l-3-2-4 2-4-2-3 2zM8 8h8m-8 4h8"/>',
   '<path d="M19 10c0 5-7 10-7 10s-7-5-7-10a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2"/>',
 ];
+menuIcons.push('<path d="M4 7h16m-13 0 1 13h8l1-13M9 7V4h6v3"/>');
 function menuIcon(index) {
   return '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">' + menuIcons[index] + '</svg>';
 }
@@ -163,10 +164,11 @@ function render(){
    content.innerHTML='<form id="login">'+input('id',t('账户'),'text','required autocomplete="username" maxlength="128"')+passwordField(t(setup?'新密码（至少12个字符）':'密码'),setup?'required minlength="12" maxlength="128" autocomplete="new-password"':'required autocomplete="current-password"')+'<button class="primary">'+title+'</button></form>';
    return;
  }
- nav.innerHTML=(viewer.admin?[4,0,5,1,2,3]:[4,0,1]).map(i=>'<button data-page="'+i+'" aria-current="'+(page===i?'page':'false')+'" class="'+(page===i?'active':'')+'">'+menuIcon(i)+t(pages[i])+'</button>').join('');
+ nav.innerHTML=(viewer.admin?[4,0,5,6,1,2,3]:[4,0,1]).map(i=>'<button data-page="'+i+'" aria-current="'+(page===i?'page':'false')+'" class="'+(page===i?'active':'')+'">'+menuIcon(i)+t(pages[i])+'</button>').join('');
  document.querySelector('#title').textContent=t(pages[page]);
- if(page!==4)management();
  document.querySelector('#model-status').hidden=true;
+ if(page===6){loadBinCatalog();return;}
+ if(page!==4)management();
  if(page===4){
    content.innerHTML='<form id="filter" class="history-filters" role="search">'+
      input('name',t('设备名称或编码'),'search','')+input('person',t('人员姓名'),'search','')+
@@ -178,6 +180,105 @@ function render(){
  }
  const filter=document.querySelector('#search,#filter');filter.onreset=()=>queueMicrotask(()=>page===4?historyRows():listRows());
 }
+Object.assign(english, {
+ '垃圾桶规格':'Bin specifications','新增桶型':'Add bin type','编辑桶型':'Edit bin type',
+ '容量（L）':'Capacity (L)','长度（mm）':'Length (mm)','宽度（mm）':'Width (mm)',
+ '高度（mm）':'Height (mm)','参考图片':'Reference photo','更换图片':'Replace photo',
+ '移除现有图片':'Remove existing photo','该容量已存在':'This capacity already exists',
+ '请填写全部三个尺寸，或全部留空':'Enter all three dimensions or leave all blank',
+ '图片无法读取':'Could not read photo','编辑':'Edit',
+});
+const binDimensions = [['length_mm','长度（mm）'],['width_mm','宽度（mm）'],['height_mm','高度（mm）']];
+
+function binImageUrl(id){
+ return '/manage/bin-types/'+encodeURIComponent(id)+'/image';
+}
+
+async function loadBinCatalog(){
+ const current=++queryNumber;
+ content.innerHTML='<div class="history-filters"><button type="button" class="primary">'+t('新增桶型')+'</button></div><div class="history-results"></div>';
+ content.querySelector('button').onclick=()=>editBin();
+ const output=content.querySelector('.history-results');
+ try {
+   const response=await api('/manage/bin-types',{cache:'no-store'});
+   if(!response.ok)throw Error();
+   const {bins}=await response.json();
+   if(page!==6 || current!==queryNumber || !output.isConnected)return;
+   output.innerHTML=table([t('桶容量'),...binDimensions.map(([,label])=>t(label)),t('参考图片'),t('操作')],
+     bins.map((bin,index)=>[esc(bin.id),...binDimensions.map(([key])=>bin[key]==null?'—':esc(String(bin[key]))),
+       bin.has_image?'<a class="bin-photo" target="_blank" rel="noopener" href="'+binImageUrl(bin.id)+'"><img loading="lazy" src="'+binImageUrl(bin.id)+'" alt="'+t('参考图片')+' '+esc(bin.id)+'"></a>':'—',
+       '<button type="button" class="quiet-action" data-bin-index="'+index+'">'+t('编辑')+'</button>']));
+   for(const button of output.querySelectorAll('[data-bin-index]')){
+     button.onclick=()=>editBin(bins[Number(button.dataset.binIndex)]);
+   }
+ }catch{
+   if(output.isConnected){
+     listError(output);
+     const retry=output.querySelector('[data-retry]');
+     if(retry)retry.onclick=event=>{event.stopPropagation();loadBinCatalog();};
+   }
+ }
+}
+
+async function referenceJpeg(file){
+ const bitmap=await createImageBitmap(file);
+ try {
+   const scale=Math.min(1,1200/Math.max(bitmap.width,bitmap.height));
+   const canvas=document.createElement('canvas');
+   canvas.width=Math.max(1,Math.round(bitmap.width*scale));
+   canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+   const context=canvas.getContext('2d',{alpha:false});
+   context.fillStyle='#fff';
+   context.fillRect(0,0,canvas.width,canvas.height);
+   context.drawImage(bitmap,0,0,canvas.width,canvas.height);
+   return canvas.toDataURL('image/jpeg',.82).split(',')[1];
+ }finally{
+   bitmap.close();
+ }
+}
+
+function editBin(bin){
+ const dialog=document.createElement('dialog');
+ dialog.setAttribute('aria-labelledby','bin-editor-title');
+ dialog.innerHTML='<h2 id="bin-editor-title">'+t(bin?'编辑桶型':'新增桶型')+'</h2><form>'+
+   input('capacity',t('容量（L）'),'number','required min="1" max="9999" step="1" '+(bin?'readonly value="'+esc(bin.id.slice(0,-1))+'"':''))+
+   '<div class="bin-dimensions">'+binDimensions.map(([key,label])=>input(key,t(label),'number',
+     'min="1" max="10000" step="1" value="'+(bin?.[key]??'')+'"')).join('')+'</div>'+
+   (bin?.has_image?'<img class="bin-current-photo" src="'+binImageUrl(bin.id)+'" alt="'+t('参考图片')+'">':'')+
+   input('picture',t(bin?.has_image?'更换图片':'参考图片'),'file','accept="image/jpeg,image/png,image/webp"')+
+   (bin?.has_image?'<label class="bin-remove"><input type="checkbox" name="remove">'+t('移除现有图片')+'</label>':'')+
+   '<p role="alert"></p><div class="dialog-actions"><button type="button" class="quiet-action" data-close>'+t('取消')+'</button><button class="primary">'+t('保存')+'</button></div></form>';
+ const form=dialog.querySelector('form');
+ const alert=form.querySelector('[role=alert]');
+ const save=form.querySelector('button.primary');
+ form.querySelector('[data-close]').onclick=()=>dialog.close();
+ form.onsubmit=async event=>{
+   event.preventDefault();
+   alert.textContent='';
+   const data=new FormData(form);
+   const payload={action:bin?'update':'create',id:String(data.get('capacity'))+'L'};
+   for(const [key] of binDimensions)payload[key]=data.get(key)===''?null:Number(data.get(key));
+   const completed=binDimensions.filter(([key])=>payload[key]!==null).length;
+   if(completed!==0 && completed!==3){alert.textContent=t('请填写全部三个尺寸，或全部留空');return;}
+   save.disabled=true;
+   try {
+     const picture=data.get('picture');
+     if(picture.size){
+       try{payload.image=await referenceJpeg(picture);}catch{alert.textContent=t('图片无法读取');return;}
+     }else if(data.has('remove'))payload.image=null;
+     const response=await api('/manage/bin-types',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+     if(!response.ok){alert.textContent=t(response.status===409?'该容量已存在':'操作失败');return;}
+     dialog.close();
+     notice.textContent=t('操作成功');
+     if(page===6 && viewer)await loadBinCatalog();
+   }catch{alert.textContent=t('操作失败');}
+   finally{save.disabled=false;}
+ };
+ dialog.onclose=()=>dialog.remove();
+ document.body.append(dialog);
+ dialog.showModal();
+}
+
 const corrections=new Map();
 Object.assign(english,{'用户':'User','浏览器时区':'Browser time zone','设备':'Device','模型未就绪':'Model not ready','识别失败':'Recognition failed','纠正':'Correct','纠正称重记录':'Correct weighing record','桶容量':'Bin capacity','皮重大于毛重，请核对桶容量':'Tare exceeds gross weight. Check the bin capacity.','记录已更新，请关闭并刷新':'Record changed. Close and refresh.'});
 let queryNumber = 0;
@@ -543,7 +644,7 @@ languagePicker.onclick=event=>{
    return;
  }
  content.querySelectorAll('[role=search] input').forEach((field,index)=>{field.value=values[index];});
- if(page===4)historyRows();else listRows();
+ if(page===4)historyRows();else if(page===6)loadBinCatalog();else listRows();
 };
  signout.onclick=async()=>{
    const response=await fetch('/auth/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});

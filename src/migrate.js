@@ -76,6 +76,10 @@ export async function migrate(pool) {
       await client.query(await readFile(new URL('../migrations/016_station_memberships.sql', import.meta.url), 'utf8'));
       await client.query('INSERT INTO schema_migrations VALUES (16)');
     }
+    if (!(await client.query('SELECT 1 FROM schema_migrations WHERE version=17')).rowCount) {
+      await client.query(await readFile(new URL('../migrations/017_bin_specifications.sql', import.meta.url), 'utf8'));
+      await client.query('INSERT INTO schema_migrations VALUES (17)');
+    }
     await client.query('INSERT INTO waste_types(id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING',
       [Object.keys(wasteTypes)]);
     for (const [type, grams] of Object.entries(binTareGrams)) {
