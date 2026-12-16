@@ -7,7 +7,7 @@
   <main class="auth-main"><div class="auth-card"><h1 id="auth-title"></h1><div id="auth-fields"></div></div></main>
 </div>
 <script>
-const pages=['设备管理','扫码管理','刷卡管理','用户管理','称重历史','站点管理','垃圾桶规格'];
+const pages=['设备管理','扫码管理','刷卡管理','用户管理','称重历史','站点管理','料桶规格'];
 localStorage.removeItem('aiscale-cloud-demo-v1');
 let page=4, viewer=null, setup=false;
 async function loadSession(){
@@ -181,7 +181,7 @@ function render(){
  const filter=document.querySelector('#search,#filter');filter.onreset=()=>queueMicrotask(()=>page===4?historyRows():listRows());
 }
 Object.assign(english, {
- '垃圾桶规格':'Bin specifications','新增桶型':'Add bin type','编辑桶型':'Edit bin type',
+ '料桶规格':'Bin type','新增桶型':'Add bin type','编辑桶型':'Edit bin type',
  '容量（L）':'Capacity (L)','长度（mm）':'Length (mm)','宽度（mm）':'Width (mm)',
  '高度（mm）':'Height (mm)','参考图片':'Reference photo','更换图片':'Replace photo',
  '移除现有图片':'Remove existing photo','该容量已存在':'This capacity already exists',
