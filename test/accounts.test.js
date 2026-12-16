@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createHash,randomBytes} from 'node:crypto';
+import {createHmac,createHash,randomBytes} from 'node:crypto';
 import {once} from 'node:events';
 import pg from 'pg';
 import jpeg from 'jpeg-js';
@@ -112,12 +112,65 @@ test('account setup, site membership and isolation, QR assignment and password r
     const secret=randomBytes(32).toString('hex');
     await db.query("UPDATE devices SET token_sha256=$1 WHERE id='d'",[createHash('sha256').update(secret).digest('hex')]);
     const verifyCard=code=>fetch(origin+'/api/v2/device/verify-card',{method:'POST',headers:{authorization:'Bearer '+secret,'content-type':'application/json'},body:JSON.stringify({code})});
+    const deviceCall=(endpoint,key=secret,code='00123')=>fetch(origin+'/api/v2/device/'+endpoint,{
+      method:'POST',headers:{authorization:'Bearer '+key,'content-type':'application/json'},
+      body:JSON.stringify({code})});
+    const cardList=async key=>(await (await deviceCall('card-snapshot',key)).json()).badges;
+    assert.equal((await deviceCall('card-snapshot','0'.repeat(64))).status,401);
+    assert.deepEqual(await cardList(),[]);
+    assert.equal((await deviceCall('verify-card-session')).status,403);
     assert.equal((await verifyCard('00123')).status,403);
     await call('/manage/card',{action:'update',id:cardId,devices:['other','d'],person:'Next'},root);
     assert.deepEqual(await (await verifyCard('00123')).json(),{person:'Next'});
     assert.equal((await verifyCard('123')).status,403);
+    const second=randomBytes(32).toString('hex');
+    await db.query("UPDATE devices SET token_sha256=$1 WHERE id='other'",[createHash('sha256').update(second).digest('hex')]);
+    for(const [key,device_id,station_id] of [[secret,'d','s'],[second,'other','otherSite']]){
+      assert.deepEqual(await cardList(key),[{person:'Next',user_id:cardId,
+        digest:createHmac('sha256',key).update('00123').digest('hex')}]);
+      assert.equal((await db.query('SELECT 1 FROM station_users WHERE station_id=$1 AND user_id=$2',[station_id,cardId])).rowCount,1);
+      assert.deepEqual(await (await deviceCall('verify-card-session',key)).json(),
+        {device_id,station_id,max_weight_g:10,user_id:cardId,person:'Next'});
+      assert.equal((await deviceCall('verify-qr-session',key)).status,403);
+    }
     await call('/manage/card',{action:'status',id:cardId,enabled:false},root);
     assert.equal((await verifyCard('00123')).status,403);
+    assert.deepEqual(await cardList(),[]);
+    assert.equal((await deviceCall('verify-card-session')).status,403);
+    const getPending=async()=>(await (await call('/manage/card',null,root)).json()).pending;
+    assert.deepEqual(await getPending(),[]);
+    const report=key=>deviceCall('verify-card-session',key,'00A019');
+    assert.equal((await report('0'.repeat(64))).status,401);
+    assert.deepEqual(await getPending(),[]);
+    for(const key of [secret,secret,second]){
+      const swipe=await report(key);
+      assert.equal(swipe.status,403);
+      assert.deepEqual(await swipe.json(),{error:'card_pending'});
+    }
+    const pending=await getPending();
+    assert.equal(pending.length,1);
+    assert.equal(pending[0].code,'00A019');
+    assert.equal(pending[0].device_id,'other');
+    assert.deepEqual(await cardList(),[]);
+    assert.equal((await call('/manage/card',null,member)).status,403);
+    assert.equal((await call('/manage/card',{...card,code:'00A019',devices:['d']},root)).status,200);
+    assert.deepEqual(await getPending(),[]);
+    assert.equal((await report(secret)).status,200);
+    assert.equal((await report(second)).status,403);
+    assert.deepEqual(await getPending(),[]);
+    assert.equal((await cardList()).length,1);
+    assert.deepEqual(await cardList(second),[]);
+    const approved=(await cardList())[0].user_id;
+    const assignCard=devices=>call('/manage/card',{action:'update',id:approved,person:'Shared',devices},root);
+    assert.equal((await assignCard(['d','other'])).status,200);
+    assert.equal((await report(secret)).status,200);
+    assert.equal((await report(second)).status,200);
+    assert.equal((await assignCard(['other'])).status,200);
+    assert.equal((await report(secret)).status,403);
+    assert.deepEqual(await cardList(),[]);
+    assert.equal((await report(second)).status,200);
+    assert.equal((await cardList(second))[0].user_id,approved);
+    assert.deepEqual(await getPending(),[]);
     const code=(await db.query('SELECT token FROM qr_badges WHERE id=$1',[id])).rows[0].token;
     const verify=()=>fetch(origin+'/api/v2/device/verify-qr',{method:'POST',headers:{authorization:'Bearer '+secret,'content-type':'application/json'},body:JSON.stringify({code})});
     assert.deepEqual(await (await verify()).json(),{person:'P2'});

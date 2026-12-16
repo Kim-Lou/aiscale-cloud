@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { activateDevicePairing, redeemDevicePairing } from './device-pairing.js';
 import {startClassifier} from './classifier.js';
 import { createServer } from 'node:http';
@@ -29,12 +30,14 @@ export function makeServer(pool, { preview = false, adminOrigin = '' } = {}) {
         await activateDevicePairing(pool, req, reply);
         return;
       }
-      const qrSnapshot = req.url === '/api/v2/device/qr-snapshot';
+      const cardSnapshot = req.url === '/api/v2/device/card-snapshot';
+      const snapshot = cardSnapshot || req.url === '/api/v2/device/qr-snapshot';
       const heartbeat = req.url === '/api/v2/device/heartbeat';
-      const qrSession = req.url === '/api/v2/device/verify-qr-session';
-      const badgeKind = req.url === '/api/v2/device/verify-card' ? 'card'
-        : (qrSession || req.url === '/api/v2/device/verify-qr') ? 'qr' : null;
-      if (req.method !== 'POST' || (!badgeKind && !heartbeat && !qrSnapshot && req.url !== '/api/v2/weighing-events')) {
+      const cardSession = req.url === '/api/v2/device/verify-card-session';
+      const session = cardSession || req.url === '/api/v2/device/verify-qr-session';
+      const badgeKind = cardSnapshot || cardSession || req.url === '/api/v2/device/verify-card' ? 'card'
+        : (session || req.url === '/api/v2/device/verify-qr') ? 'qr' : null;
+      if (req.method !== 'POST' || (!badgeKind && !heartbeat && !snapshot && req.url !== '/api/v2/weighing-events')) {
         throw new HttpError(404, 'not_found');
       }
       const token = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization ?? '')?.[1];
@@ -50,9 +53,9 @@ export function makeServer(pool, { preview = false, adminOrigin = '' } = {}) {
         reply(200, rows[0]);
         return;
       }
-      if (qrSnapshot || badgeKind) {
+      if (snapshot || badgeKind) {
         let code = null;
-        if (qrSnapshot) {
+        if (snapshot) {
           req.resume();
         } else {
           const chunks = [];
@@ -85,17 +88,28 @@ export function makeServer(pool, { preview = false, adminOrigin = '' } = {}) {
           SELECT d.id AS device_id, d.station_id, d.max_weight_g,
                  COALESCE((SELECT json_agg(json_build_object('user_id', user_id, 'person', person,
                    'token', token)) FROM allowed), '[]') AS badges
-          FROM device d`, [tokenHash, code, badgeKind ?? 'qr', qrSession || qrSnapshot]);
+          FROM device d`, [tokenHash, code, badgeKind ?? 'qr', session || snapshot]);
         if (!result) throw new HttpError(401, 'invalid_device');
         const { badges, ...device } = result;
-        if (qrSnapshot) {
-          reply(200, { ...device, badges: badges.map(({ token, ...badge }) =>
-            ({ ...badge, digest: sha256(token) })) });
+        if (snapshot) {
+          reply(200, { ...device, badges: badges.map(({ token: code, ...badge }) =>
+            ({ ...badge, digest: cardSnapshot
+              ? createHmac('sha256', token).update(code).digest('hex') : sha256(code) })) });
           return;
+        }
+        if (cardSession && !badges.length && /^[ -~]{1,128}$/.test(code) && code.trim() === code && code.length % 43 !== 0) {
+          // A known card that is disabled or assigned elsewhere must stay denied.
+          const pending = await pool.query(`
+            INSERT INTO pending_cards(code,device_id)
+            SELECT $1,id FROM devices WHERE id=$2 AND token_sha256=$3 AND enabled
+              AND NOT EXISTS (SELECT 1 FROM qr_badges WHERE kind='card' AND token=$1)
+            ON CONFLICT(code) DO UPDATE SET device_id=EXCLUDED.device_id,seen_at=now()`,
+            [code,device.device_id,tokenHash]);
+          if (pending.rowCount) throw new HttpError(403, 'card_pending');
         }
         if (!badges.length) throw new HttpError(403, badgeKind + '_denied');
         const { person, user_id } = badges[0];
-        reply(200, qrSession ? { person, user_id, ...device } : { person });
+        reply(200, session ? { person, user_id, ...device } : { person });
         return;
       }
       const event = validateUpload(await parseUpload(req));

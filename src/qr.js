@@ -29,6 +29,12 @@ export async function qrManagement(pool,req,res,reply,user){
                     FROM site_device_access u JOIN platform_users p ON p.id=u.user_id WHERE u.device_id=x.device_id)
             FROM qr_devices x WHERE x.badge=b.id ORDER BY x.device_id) AS device_owners
       FROM qr_badges b WHERE ${scope} AND b.kind=$2 ORDER BY b.person,b.id`,[owner,kind]);
+    if(card){
+      const {rows:pending}=await pool.query(`SELECT code,device_id,seen_at FROM pending_cards p
+        WHERE NOT EXISTS (SELECT 1 FROM qr_badges b WHERE b.kind='card' AND b.token=p.code)
+        ORDER BY seen_at DESC`);
+      return reply(200,{rows,pending});
+    }
     return reply(200,{rows});
   }
   const data=await readPost(req);
@@ -55,6 +61,7 @@ export async function qrManagement(pool,req,res,reply,user){
         const token=card?data.code.trim():randomBytes(32).toString('base64url');
         const created=await db.query('INSERT INTO qr_badges(kind,token,person,creator) VALUES($1,$2,$3,$4) RETURNING id',[kind,token,data.person.trim(),user.id]);
         id=created.rows[0].id;
+        if(card)await db.query('DELETE FROM pending_cards WHERE code=$1',[token]);
       }else{
         await db.query('UPDATE qr_badges SET person=$2 WHERE id=$1',[id,data.person.trim()]);
         await db.query('DELETE FROM qr_devices WHERE badge=$1',[id]);

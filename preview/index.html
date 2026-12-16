@@ -76,6 +76,7 @@ const stationFields=[['name','站点名称'],['address','站点地址'],['manage
 Object.assign(english,{'归属站点':'Site','分配站点':'Assign sites','待分配站点':'Awaiting site assignment','暂无可选站点':'No sites available','负责人权限在站点管理中维护':'Manage the responsible account in Sites.','负责人用户':'Responsible account','站点管理':'Sites','新增站点':'Add site','编辑站点':'Edit site','站点名称':'Site name','站点地址':'Address','站点管理人':'Site manager','联系方式':'Contact details','请选择站点':'Select a site','请先在站点管理新增站点':'Add a site in Sites first.','最大毛重（kg）':'Maximum gross weight (kg)'});
 Object.assign(english,{'编辑姓名':'Edit name','编辑卡片':'Edit card','编辑二维码':'Edit QR code','适用设备':'Assigned devices','设备归属用户':'Device owner','状态':'Status','已启用':'Enabled','已禁用':'Disabled','启用':'Enable','禁用':'Disable','查看图片':'View image','二维码图片':'QR code image','图片加载失败':'Could not load image','下载图片':'Download PNG','至少选择一台设备':'Select at least one device'});
 Object.assign(english,{'批量分配':'Assign selected','归属用户':'Owner','未分配':'Unassigned','编辑设备':'Edit device','选择设备':'Select device','选择归属':'Choose owner'});
+Object.assign(english,{'可同时授权多台设备':'Select one or more devices','待授权':'Pending approval','最近上报设备':'Last device','最近上报时间':'Last reported','授权卡片':'Authorize card','已登记卡片':'Registered cards'});
 Object.assign(english,{'请在办公室读卡器上刷卡，也可输入卡号':'Tap the card on the office reader or enter its number','重新读卡':'Read again','该卡号已登记，请在列表中编辑':'This card is already registered. Edit it in the list.'});
 Object.assign(english,{
  '配对设备':'Pair device','站点编号':'Station ID','称重人员编号':'Weighing operator ID','最大毛重（克）':'Maximum gross weight (g)',
@@ -86,7 +87,8 @@ Object.assign(english,{
 const fields=(pairs)=>pairs.map(([k,label])=>input(k,t(label))).join('');
 function management(){
  const label=['','登记二维码','登记卡片','新建用户'][page];
- const action=page===5?'<button class="primary" data-station-create>'+t('新增站点')+'</button>':page===0&&viewer.admin?'<button type="button" data-pair-device class="primary">'+t('配对设备')+'</button>':label?'<button class="primary" data-editor="new">'+t(label)+'</button>':'';
+ const action=page===6?'<button type="button" class="primary" data-bin-create>'+t('新增桶型')+'</button>':
+   page===5?'<button class="primary" data-station-create>'+t('新增站点')+'</button>':page===0&&viewer.admin?'<button type="button" data-pair-device class="primary">'+t('配对设备')+'</button>':label?'<button class="primary" data-editor="new">'+t(label)+'</button>':'';
  content.innerHTML=toolbar('search',input('q',t('关键字'),'search',''),'筛选',action)+'<div id="results" class="management-results"></div>';
  listRows();
 }
@@ -95,9 +97,25 @@ async function listRows(){
  const request=++listRequest, output=document.querySelector('#results'), current=page;
  const q=document.querySelector('#search [name=q]').value.trim().toLowerCase();
  try{
+  if(current===6){
+   const response=await api('/manage/bin-types',{cache:'no-store'});
+   if(!response.ok)throw Error();
+   const {bins}=await response.json();
+   if(page!==6 || request!==listRequest || !output.isConnected)return;
+   const matches=bins.filter(bin=>[bin.id,...binDimensions.map(([key])=>bin[key])]
+     .some(value=>value!=null&&String(value).toLowerCase().includes(q)));
+   output.innerHTML=table([t('桶容量'),...binDimensions.map(([,label])=>t(label)),t('参考图片'),t('操作')],
+     matches.map((bin,index)=>[esc(bin.id),...binDimensions.map(([key])=>bin[key]==null?'—':esc(String(bin[key]))),
+       bin.has_image?'<a class="bin-photo" target="_blank" rel="noopener" href="'+binImageUrl(bin.id)+'"><img loading="lazy" src="'+binImageUrl(bin.id)+'" alt="'+t('参考图片')+' '+esc(bin.id)+'"></a>':'—',
+       '<button type="button" data-bin-index="'+index+'">'+t('编辑')+'</button>']),q);
+   for(const button of output.querySelectorAll('[data-bin-index]')){
+     button.onclick=()=>editBin(matches[Number(button.dataset.binIndex)]);
+   }
+   return;
+  }
   const response=await api('/manage/'+resources[current]);
   if(!response.ok)throw Error();
-  const {rows}=await response.json();
+  const {rows,pending=[]}=await response.json();
   if(!output.isConnected||request!==listRequest)return;
   if(current===1||current===2){
     const card=current===2;
@@ -109,7 +127,13 @@ async function listRows(){
       (card?'':'<button data-qr-preview="'+esc(r.id)+'">'+t('查看图片')+'</button>'+
       '<a download href="/manage/qr/'+esc(r.id)+'.png">'+t('下载图片')+'</a>')+'</div>'
     ]);
-    output.innerHTML=table([...(card?['卡号']:[]),'使用人','适用设备','设备归属用户','状态','操作'].map(t),displayed,q);
+    const requests=card?pending.filter(r=>[r.code,r.device_id].some(v=>v.toLowerCase().includes(q))):[];
+    const waiting=requests.length?'<h2>'+t('待授权')+' ('+requests.length+')</h2>'+
+      table(['卡号','最近上报设备','最近上报时间','操作'].map(t),requests.map(r=>[
+        esc(r.code),esc(r.device_id),esc(new Date(r.seen_at).toLocaleString(locale)),
+        '<button data-editor="approve" data-code="'+esc(r.code)+'">'+t('授权卡片')+'</button>']))+
+      '<h2>'+t('已登记卡片')+'</h2>':'';
+    output.innerHTML=waiting+table([...(card?['卡号']:[]),'使用人','适用设备','设备归属用户','状态','操作'].map(t),displayed,q);
     return;
   }
   if(current===5){
@@ -167,7 +191,6 @@ function render(){
  nav.innerHTML=(viewer.admin?[4,0,5,1,2,3,6]:[4,0,1]).map(i=>'<button data-page="'+i+'" aria-current="'+(page===i?'page':'false')+'" class="'+(page===i?'active':'')+'">'+menuIcon(i)+t(pages[i])+'</button>').join('');
  document.querySelector('#title').textContent=t(pages[page]);
  document.querySelector('#model-status').hidden=true;
- if(page===6){loadBinCatalog();return;}
  if(page!==4)management();
  if(page===4){
    content.innerHTML='<form id="filter" class="history-filters" role="search">'+
@@ -192,32 +215,6 @@ const binDimensions = [['length_mm','长度（mm）'],['width_mm','宽度（mm�
 
 function binImageUrl(id){
  return '/manage/bin-types/'+encodeURIComponent(id)+'/image';
-}
-
-async function loadBinCatalog(){
- const current=++queryNumber;
- content.innerHTML='<div class="history-filters"><button type="button" class="primary">'+t('新增桶型')+'</button></div><div class="history-results"></div>';
- content.querySelector('button').onclick=()=>editBin();
- const output=content.querySelector('.history-results');
- try {
-   const response=await api('/manage/bin-types',{cache:'no-store'});
-   if(!response.ok)throw Error();
-   const {bins}=await response.json();
-   if(page!==6 || current!==queryNumber || !output.isConnected)return;
-   output.innerHTML=table([t('桶容量'),...binDimensions.map(([,label])=>t(label)),t('参考图片'),t('操作')],
-     bins.map((bin,index)=>[esc(bin.id),...binDimensions.map(([key])=>bin[key]==null?'—':esc(String(bin[key]))),
-       bin.has_image?'<a class="bin-photo" target="_blank" rel="noopener" href="'+binImageUrl(bin.id)+'"><img loading="lazy" src="'+binImageUrl(bin.id)+'" alt="'+t('参考图片')+' '+esc(bin.id)+'"></a>':'—',
-       '<button type="button" class="quiet-action" data-bin-index="'+index+'">'+t('编辑')+'</button>']));
-   for(const button of output.querySelectorAll('[data-bin-index]')){
-     button.onclick=()=>editBin(bins[Number(button.dataset.binIndex)]);
-   }
- }catch{
-   if(output.isConnected){
-     listError(output);
-     const retry=output.querySelector('[data-retry]');
-     if(retry)retry.onclick=event=>{event.stopPropagation();loadBinCatalog();};
-   }
- }
 }
 
 async function referenceJpeg(file){
@@ -270,7 +267,7 @@ function editBin(bin){
      if(!response.ok){alert.textContent=t(response.status===409?'该容量已存在':'操作失败');return;}
      dialog.close();
      notice.textContent=t('操作成功');
-     if(page===6 && viewer)await loadBinCatalog();
+     if(page===6 && viewer)await listRows();
    }catch{alert.textContent=t('操作失败');}
    finally{save.disabled=false;}
  };
@@ -338,7 +335,8 @@ async function openEditor(trigger){
  const assignSites=page===3&&trigger.dataset.editor==='sites';
  const qr=(page===1||page===2)&&qrRows.find(item=>item.id===trigger.dataset.id);
  const action=assignSites?'sites':rename?'rename':qr?'update':reset?'reset':device?'edit':page===3?'create':'register';
- const title=assignSites?'分配站点':rename?'编辑姓名':qr?(page===2?'编辑卡片':'编辑二维码'):reset?'重置密码':device?'编辑设备':['','登记二维码','登记卡片','新建用户'][page];
+ const requested=page===2&&trigger.dataset.editor==='approve'?trigger.dataset.code:'';
+ const title=requested?'授权卡片':assignSites?'分配站点':rename?'编辑姓名':qr?(page===2?'编辑卡片':'编辑二维码'):reset?'重置密码':device?'编辑设备':['','登记二维码','登记卡片','新建用户'][page];
  let controls;
  if(device){
    if(!row)return;
@@ -371,9 +369,9 @@ async function openEditor(trigger){
    try{
      const r=await api('/manage/devices');if(!r.ok)throw Error();
      const {rows}=await r.json();if(!trigger.isConnected)return;
-     controls=(page===2?input('code',t('卡号'),'text',qr?'readonly value="'+esc(qr.code)+'"':'required autocomplete="off" spellcheck="false" maxlength="128" aria-describedby="reader-hint"')+
-       (qr?'':'<div class="reader-help"><small id="reader-hint">'+t('请在办公室读卡器上刷卡，也可输入卡号')+'</small><button type="button" data-reread>'+t('重新读卡')+'</button></div>'):'')+input('person',t('使用人'),'text','required maxlength="128" value="'+esc(qr?qr.person:'')+'"')+
-       '<fieldset class="qr-devices"><legend>'+t('适用设备')+'</legend>'+
+     controls=(page===2?input('code',t('卡号'),'text',(qr||requested)?'readonly value="'+esc(qr?qr.code:requested)+'"':'required autocomplete="off" spellcheck="false" maxlength="128" aria-describedby="reader-hint"')+
+       ((qr||requested)?'':'<div class="reader-help"><small id="reader-hint">'+t('请在办公室读卡器上刷卡，也可输入卡号')+'</small><button type="button" data-reread>'+t('重新读卡')+'</button></div>'):'')+input('person',t('使用人'),'text','required maxlength="128" value="'+esc(qr?qr.person:'')+'"')+
+       '<fieldset class="qr-devices"><legend>'+t('适用设备')+'</legend>'+(page===2?'<small>'+t('可同时授权多台设备')+'</small>':'')+
        rows.map(d=>'<label><input type="checkbox" name="devices" value="'+esc(d.id)+'" '+(qr&&qr.devices.includes(d.id)?'checked':'')+'>'+esc(d.name?d.name+' · '+d.id:d.id)+' · '+t('归属站点')+' '+esc(d.station_name||'—')+'</label>').join('')+'</fieldset>';
    }catch{notice.textContent=t('数据库记录加载失败');return;}
  }else{controls=fields([['code','卡号'],['person','人员姓名']]);}
@@ -385,7 +383,7 @@ async function openEditor(trigger){
  if(qr)dialog.querySelector('form').dataset.qr=qr.id;
  if(device)dialog.querySelector('form').dataset.ids=JSON.stringify(ids);
  content.append(dialog);
- if(page===2&&!qr){
+ if(page===2&&!qr&&!requested){
    const form=dialog.querySelector('form');
    const code=form.elements.code;
    code.addEventListener('focus',()=>code.select());
@@ -498,6 +496,7 @@ content.onclick=async e=>{
    }
    return;
  }
+ if(e.target.closest('[data-bin-create]')){editBin();return;}
  if(e.target.closest('[data-pair-device]')){await openPairing();return;}
  if(e.target.closest('[data-retry]')){await (page===4?historyRows():listRows());return;}
  if(e.target.dataset.qrPreview){
@@ -644,7 +643,7 @@ languagePicker.onclick=event=>{
    return;
  }
  content.querySelectorAll('[role=search] input').forEach((field,index)=>{field.value=values[index];});
- if(page===4)historyRows();else if(page===6)loadBinCatalog();else listRows();
+ if(page===4)historyRows();else listRows();
 };
  signout.onclick=async()=>{
    const response=await fetch('/auth/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
@@ -652,6 +651,9 @@ languagePicker.onclick=event=>{
  };
  window.addEventListener('hashchange',render);
  loadSession().catch(()=>{render();notice.textContent=t('数据库记录加载失败');});
+ window.setInterval(()=>{
+   if(viewer?.admin&&page===2&&!document.hidden&&!document.querySelector('dialog[open]')&&content.querySelector('#search'))listRows();
+ },15000);
  window.setInterval(()=>{
    if(viewer&&page===0&&!document.hidden&&!location.hash.startsWith('#login')&&document.querySelector('#search'))listRows();
  },30000);
