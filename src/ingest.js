@@ -146,6 +146,7 @@ export async function commitEvent(pool, tokenHash, { metadata: m, digest, image 
     if (device.id !== m.device_id || device.station_id !== m.station_id) {
       throw new HttpError(403, 'device_scope_mismatch');
     }
+    // Include logically deleted records so retries receive the original receipt without restoring history.
     let { rows: [row] } = await client.query(
       'SELECT record_id, metadata_sha256, received_at FROM weighing_events WHERE device_id = $1 AND event_id = $2',
       [device.id, m.event_id],

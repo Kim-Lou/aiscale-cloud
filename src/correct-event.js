@@ -12,7 +12,7 @@ export async function correctEvent(pool, user, id, input) {
     await client.query('BEGIN');
     const columns = 'recognized_bin, waste_type, tare_g, net_g';
     const {rows:[row]} = await client.query(`SELECT ${columns},weight_g FROM weighing_events e
-      WHERE record_id=$1 AND ($2::text IS NULL OR EXISTS
+      WHERE record_id=$1 AND e.deleted_at IS NULL AND ($2::text IS NULL OR EXISTS
         (SELECT 1 FROM site_account_access WHERE station_id=e.station_id AND user_id=$2)) FOR UPDATE`,
       [id, user.admin ? null : user.id]);
     if (!row) throw new HttpError(404,'record_not_found');

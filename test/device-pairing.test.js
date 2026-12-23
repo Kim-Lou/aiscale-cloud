@@ -10,10 +10,12 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import jpeg from 'jpeg-js';
 import { sha256 } from '../src/ingest.js';
+import { applyBinResult } from '../src/apply-bin-result.js';
+import { applyWasteResult } from '../src/apply-waste-result.js';
 import { migrate } from '../src/migrate.js';
 import { makeServer } from '../src/server.js';
 
-test('device pairing, credential revocation and a new device enrollment at another site', async () => {
+test('device pairing, credential revocation and a new device enrollment at another site', async t => {
   const connectionString = process.env.TEST_DATABASE_URL;
   assert.ok(connectionString, 'TEST_DATABASE_URL required');
   const schema = 'pair_' + randomBytes(8).toString('hex');
@@ -261,6 +263,69 @@ assert receipt["edge_version"] == "1.3.31"
       assert.equal((await get('/preview/events/' + otherRecord, member)).status, 404);
       assert.equal((await get('/preview/events/' + otherRecord + '/photo', member)).status, 404);
     }
+
+    await t.test('only an administrator can delete one weighing record and replay cannot restore it', async () => {
+      const eventId = randomUUID();
+      const send = mode => upload(newDevice, destination, destinationKey, eventId, 'admin', mode);
+      const initial = await send('online');
+      assert.equal(initial.status, 201);
+      const original = await initial.json();
+      const path = '/preview/events/' + original.record_id;
+      const remove = member => call(path + '/delete', {}, member);
+      const missing = async response => {
+        assert.equal(response.status, 404);
+        assert.deepEqual(await response.json(), { error: 'record_not_found' });
+      };
+      assert.equal((await remove()).status, 401);
+      assert.equal((await remove(destinationMember)).status, 403);
+      assert.equal((await remove(sourceMember)).status, 403);
+      assert.equal((await call(path + '/delete', { ids: [newRecord] }, cookie)).status, 400);
+      assert.equal((await get(path + '/delete', cookie)).status, 403);
+      const crossOrigin = await fetch(origin + path + '/delete', {
+        method: 'POST', headers: { cookie, origin: 'https://other.invalid', 'content-type': 'application/json' }, body: '{}',
+      });
+      assert.equal(crossOrigin.status, 403);
+      await missing(await call('/preview/events/' + randomUUID() + '/delete', {}, cookie));
+      assert.equal((await get(path + '/photo', destinationMember)).status, 200);
+
+      const results = await Promise.all([remove(cookie), remove(cookie)]);
+      results.sort((a, b) => a.status - b.status);
+      assert.equal(results[0].status, 200);
+      assert.deepEqual(await results[0].json(), { ok: true });
+      await missing(results[1]);
+      await missing(await remove(cookie));
+      const { rows: [audit] } = await db.query(
+        'SELECT deleted_at, deleted_by FROM weighing_events WHERE record_id=$1', [original.record_id],
+      );
+      assert.ok(audit.deleted_at);
+      assert.equal(audit.deleted_by, 'admin');
+
+      const retry = await send('online');
+      assert.equal(retry.status, 200);
+      assert.deepEqual(await retry.json(), original);
+      assert.equal((await db.query('SELECT 1 FROM classification_jobs WHERE record_id=$1', [original.record_id])).rowCount, 0);
+      assert.equal((await db.query('SELECT 1 FROM weighing_evidence WHERE record_id=$1', [original.record_id])).rowCount, 1);
+      await assert.rejects(applyBinResult(db, original.record_id, sha256(image), '120L'), /Check record ID/);
+      await assert.rejects(applyWasteResult(db, original.record_id, sha256(image), 'glass'), /Check record ID/);
+      const conflict = await send('offline');
+      assert.equal(conflict.status, 409);
+      assert.deepEqual(await conflict.json(), { error: 'event_content_conflict' });
+      const fresh = await upload(newDevice, destination, destinationKey);
+      assert.equal(fresh.status, 201);
+      const freshId = (await fresh.json()).record_id;
+      const correction = { previousBin: null, previousWaste: null, bin: null, waste: 'glass' };
+      assert.equal((await call('/preview/events/' + newRecord + '/correction', correction, destinationMember)).status, 200);
+      for (const viewer of [cookie, destinationMember]) {
+        const history = await (await get('/preview/events', viewer)).json();
+        const expected = viewer === cookie ? [oldRecord, newRecord, freshId] : [newRecord, freshId];
+        assert.deepEqual(history.records.map(row => row.record_id).sort(), expected.sort());
+        await missing(await get(path, viewer));
+        assert.equal((await get(path + '/photo', viewer)).status, 404);
+        await missing(await call(path + '/correction', correction, viewer));
+        assert.equal((await get('/preview/events/' + newRecord, viewer)).status, 200);
+        assert.equal((await get('/preview/events/' + newRecord + '/photo', viewer)).status, 200);
+      }
+    });
   } finally {
     if (server.listening) await new Promise(resolve => server.close(resolve));
     await db.end();

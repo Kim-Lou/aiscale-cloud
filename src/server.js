@@ -28,7 +28,7 @@ export function makeServer(pool, { preview = false, adminOrigin = '' } = {}) {
     try {
       if (servePreview && await servePreview(req, res, reply)) return;
       if (req.method === 'GET' && req.url === '/healthz') {
-        await pool.query('SELECT 1 FROM schema_migrations WHERE version = 19').then(({ rowCount }) => {
+        await pool.query('SELECT 1 FROM schema_migrations WHERE version = 20').then(({ rowCount }) => {
           if (!rowCount) throw new Error('schema not migrated');
         });
         reply(200, { status: 'ok' });

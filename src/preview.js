@@ -1,5 +1,6 @@
 import { deleteDevicePairing, issueDevicePairing } from './device-pairing.js';
 import { correctEvent } from './correct-event.js';
+import { deleteEvent } from './delete-event.js';
 import { manageBinCatalog } from './bin-catalog.js';
 import { wasteTypes } from '../config/waste-types.js';
 import {qrManagement} from './qr.js';
@@ -8,7 +9,7 @@ import { manage } from './management.js';
 import { readFileSync } from 'node:fs';
 import { HttpError } from './ingest.js';
 
-const recordPath = /^\/preview\/events\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(\/photo)?$/i;
+const recordPath = /^\/preview\/events\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?:\/(photo|correction|delete))?$/i;
 
 export function createPreview(pool, adminOrigin = '') {
   const publicUrl = adminOrigin ? new URL(adminOrigin) : null;
@@ -64,10 +65,12 @@ export function createPreview(pool, adminOrigin = '') {
       if(req.url==='/preview/devices'){req.url='/manage/devices';if(req.method!=='GET')throw new HttpError(405,'method');}
       await manage(pool,req,reply,user);return true;
     }
-    const correction = /^\/preview\/events\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/correction$/i.exec(req.url);
-    if(correction){
-      await correctEvent(pool,user,correction[1],await readPost(req));
-      reply(200,{ok:true});
+    const match = recordPath.exec(req.url);
+    const action = match?.[2]?.toLowerCase();
+    if (action === 'correction' || action === 'delete') {
+      const apply = action === 'delete' ? deleteEvent : correctEvent;
+      await apply(pool, user, match[1], await readPost(req));
+      reply(200, { ok: true });
       return true;
     }
     if(req.method!=='GET')return false;
@@ -76,7 +79,8 @@ export function createPreview(pool, adminOrigin = '') {
       const { rows } = await pool.query(`
         SELECT d.name,e.record_id, j.state AS classification_state, e.station_id, device_id, user_id, metadata->>'person_name' AS person_name, weighed_at, (metadata->>'weighed_offset_minutes')::integer AS weighed_offset_minutes, weight_g,e.waste_type,recognized_bin AS bin_type,tare_g,net_g
         FROM weighing_events e JOIN devices d ON d.id=e.device_id LEFT JOIN classification_jobs j ON j.record_id=e.record_id
-        WHERE (strpos(lower(d.name),lower($1))>0 OR strpos(lower(d.id),lower($1))>0)
+        WHERE e.deleted_at IS NULL
+          AND (strpos(lower(d.name),lower($1))>0 OR strpos(lower(d.id),lower($1))>0)
           AND ($2::timestamptz IS NULL OR weighed_at >= $2) AND ($3::timestamptz IS NULL OR weighed_at < $3)
           AND ($4::text IS NULL OR EXISTS(SELECT 1 FROM site_account_access x WHERE x.user_id=$4 AND x.station_id=e.station_id))
           AND (strpos(lower(e.user_id),lower($5))>0 OR strpos(lower(e.metadata->>'person_name'),lower($5))>0)
@@ -87,12 +91,11 @@ export function createPreview(pool, adminOrigin = '') {
       reply(200, { records: rows, modelReady:health.rows[0].ready, wasteTypes, binTypes:bins.rows.map(row=>row.id) });
       return true;
     }
-    const match = recordPath.exec(req.url);
     if (!match) return false;
-    const [, id, photo] = match;
-    if (photo) {
+    const id = match[1];
+    if (action === 'photo') {
       const { rows: [row] } = await pool.query(
-        'SELECT jpeg FROM weighing_evidence JOIN weighing_events USING(record_id) WHERE record_id=$1 AND ($2::text IS NULL OR station_id IN(SELECT station_id FROM site_account_access WHERE user_id=$2))', [id,user.admin?null:user.id],
+        'SELECT jpeg FROM weighing_evidence JOIN weighing_events USING(record_id) WHERE record_id=$1 AND deleted_at IS NULL AND ($2::text IS NULL OR station_id IN(SELECT station_id FROM site_account_access WHERE user_id=$2))', [id,user.admin?null:user.id],
       );
       if (!row) throw new HttpError(404, 'photo_not_found');
       res.writeHead(200, {
@@ -102,7 +105,7 @@ export function createPreview(pool, adminOrigin = '') {
       res.end(row.jpeg);
     } else {
       const { rows: [row] } = await pool.query(
-        'SELECT record_id, received_at, metadata, waste_type FROM weighing_events WHERE record_id=$1 AND ($2::text IS NULL OR station_id IN(SELECT station_id FROM site_account_access WHERE user_id=$2))', [id,user.admin?null:user.id],
+        'SELECT record_id, received_at, metadata, waste_type FROM weighing_events WHERE record_id=$1 AND deleted_at IS NULL AND ($2::text IS NULL OR station_id IN(SELECT station_id FROM site_account_access WHERE user_id=$2))', [id,user.admin?null:user.id],
       );
       if (!row) throw new HttpError(404, 'record_not_found');
       reply(200, row);

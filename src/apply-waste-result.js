@@ -5,7 +5,7 @@ export async function applyWasteResult(pool, recordId, photoHash, material) {
   if (!Object.hasOwn(wasteTypes, material)) throw new Error('Unknown waste type');
   const result = await pool.query(`
     UPDATE weighing_events SET waste_type=$3
-    WHERE record_id=$1 AND metadata->>'photo_sha256'=$2
+    WHERE record_id=$1 AND deleted_at IS NULL AND metadata->>'photo_sha256'=$2
       AND (waste_type IS NULL OR waste_type=$3)
     RETURNING waste_type`, [recordId, photoHash, material]);
   if (!result.rowCount) throw new Error('Check record ID, photo digest and existing waste type');

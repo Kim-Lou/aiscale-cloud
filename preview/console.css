@@ -135,8 +135,11 @@ button.quiet-action:hover { background:var(--muted); color:var(--ink); }
 .history-results td:nth-child(8) { font-weight:700; }
 .device-name,.device-code { display:block; }
 .device-code { color:var(--secondary); font-size:12px; }
-.correct-action { display:inline-flex; align-items:center; gap:5px; padding-inline:7px; }
-.correct-action svg { width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round; }
+.history-results .quiet-action { display:inline-flex; align-items:center; gap:5px; padding-inline:7px; }
+.history-results .quiet-action svg { width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linejoin:round; }
+.record-summary { display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px 16px; }
+.record-summary dt { color:var(--secondary); }
+.record-summary dd { margin:0; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
 @container (max-width: 860px) {
  .history-filters { grid-template-columns:repeat(2,minmax(0,1fr)); }
  .range-fields { grid-column:1/-1; }

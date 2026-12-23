@@ -4,12 +4,12 @@ import pg from 'pg';
 export async function applyBinResult(pool, recordId, photoHash, binType) {
   const saved = await pool.query(`
     UPDATE weighing_events e SET recognized_bin=b.id, bin_type=CASE WHEN b.tare_g IS NOT NULL THEN b.id END, tare_g=b.tare_g
-    FROM bin_types b WHERE e.record_id=$1 AND e.metadata->>'photo_sha256'=$2
+    FROM bin_types b WHERE e.record_id=$1 AND e.deleted_at IS NULL AND e.metadata->>'photo_sha256'=$2
       AND b.id=$3 AND e.bin_type IS NULL AND (e.recognized_bin IS NULL OR e.recognized_bin=b.id) AND (b.tare_g IS NULL OR b.tare_g<=e.weight_g)
     RETURNING e.weight_g,e.tare_g,e.net_g`, [recordId,photoHash,binType]);
   if (saved.rowCount) return saved.rows[0];
   const replay = await pool.query(`SELECT weight_g,tare_g,net_g FROM weighing_events
-    WHERE record_id=$1 AND metadata->>'photo_sha256'=$2 AND bin_type=$3`, [recordId,photoHash,binType]);
+    WHERE record_id=$1 AND deleted_at IS NULL AND metadata->>'photo_sha256'=$2 AND bin_type=$3`, [recordId,photoHash,binType]);
   if (replay.rowCount) return replay.rows[0];
   throw new Error('Check record ID, photo digest, calibrated bin type, gross weight and existing result');
 }

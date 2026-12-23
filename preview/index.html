@@ -170,6 +170,7 @@ async function listRows(){
  }
 }
 function render(){
+ historyById.clear();
  document.documentElement.lang=locale;
  document.title=t('AIScale 云平台');
  document.querySelectorAll('.brand strong').forEach(el=>el.textContent=document.title);
@@ -284,7 +285,53 @@ function editBin(bin){
  dialog.showModal();
 }
 
-const corrections=new Map();
+const historyById=new Map();
+Object.assign(english,{
+ '删除':'Delete','删除这条称重记录？':'Delete this weighing record?','确认删除':'Confirm deletion',
+ '所有用户都将无法在管理台查看这条记录和实拍图。设备上的数据不受影响。':'This record and its photo will be hidden from all console users. Data on the device will stay unchanged.',
+ '称重记录已删除':'Weighing record deleted.','这条记录已不存在':'This record is no longer available.',
+ '删除失败，请重试':'Could not delete the record. Please try again.'
+});
+function historyActions(id){
+ const correct='<button class="quiet-action correct-action" data-correct="'+esc(id)+'"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 5 4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15z"/></svg>'+t('纠正')+'</button>';
+ if(!viewer.admin)return correct;
+ return correct+' <button class="quiet-action delete-action" data-delete-record="'+esc(id)+'" aria-haspopup="dialog">'+
+   '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>'+t('删除')+'</button>';
+}
+function confirmRecordDeletion(row){
+ const dialog=document.createElement('dialog');
+ dialog.setAttribute('aria-labelledby','delete-record-title');
+ dialog.setAttribute('aria-describedby','delete-record-message');
+ const details=[['设备编码',row.device],['称重时间',row.time],['人员',row.person],['毛重（kg）',row.kg.toFixed(3)]];
+ dialog.innerHTML='<h2 id="delete-record-title">'+t('删除这条称重记录？')+'</h2>'+
+   '<dl class="record-summary">'+details.map(([label,value])=>'<dt>'+t(label)+'</dt><dd>'+esc(value)+'</dd>').join('')+'</dl>'+
+   '<p id="delete-record-message">'+t('所有用户都将无法在管理台查看这条记录和实拍图。设备上的数据不受影响。')+'</p>'+
+   '<p role="alert"></p><footer><button type="button" autofocus>'+t('取消')+'</button><button type="button" class="primary">'+t('确认删除')+'</button></footer>';
+ const [cancel,confirm]=dialog.querySelectorAll('button');
+ const error=dialog.querySelector('[role=alert]');
+ cancel.onclick=()=>dialog.close();
+ dialog.oncancel=event=>{if(confirm.disabled)event.preventDefault();};
+ dialog.onclose=()=>dialog.remove();
+ confirm.onclick=async()=>{
+   cancel.disabled=confirm.disabled=true;
+   error.textContent='';
+   try{
+     const response=await api('/preview/events/'+encodeURIComponent(row.record)+'/delete',{
+       method:'POST',headers:{'Content-Type':'application/json'},body:'{}'
+     });
+     if(!dialog.isConnected)return;
+     if(!response.ok && !(response.status===404 && (await response.json()).error==='record_not_found'))throw Error();
+     dialog.close();
+     notice.textContent=t(response.ok?'称重记录已删除':'这条记录已不存在');
+     await historyRows();
+   }catch{
+     error.textContent=t('删除失败，请重试');
+     cancel.disabled=confirm.disabled=false;
+   }
+ };
+ content.append(dialog);
+ dialog.showModal();
+}
 Object.assign(english,{'用户':'User','浏览器时区':'Browser time zone','设备':'Device','模型未就绪':'Model not ready','识别失败':'Recognition failed','纠正':'Correct','纠正称重记录':'Correct weighing record','桶容量':'Bin capacity','皮重大于毛重，请核对桶容量':'Tare exceeds gross weight. Check the bin capacity.','记录已更新，请关闭并刷新':'Record changed. Close and refresh.'});
 let queryNumber = 0;
 function formatWeighedAt(value, offset){
@@ -313,8 +360,8 @@ async function historyRows(){
      pending:r.classification_state==='failed'?'识别失败':'待识别',kg:r.weight_g/1000,tare:r.tare_g,net:r.net_g,edit:{bin:r.bin_type,waste:r.waste_type,bins:data.binTypes,types:data.wasteTypes},bin:r.bin_type,waste:data.wasteTypes?.[r.waste_type]?.[locale]||r.waste_type,record:r.record_id}));
  } catch { failed = true; }
  if(query!==queryNumber || !output.isConnected)return;
- corrections.clear();
- for(const h of stored)corrections.set(h.record,h.edit);
+ historyById.clear();
+ for(const h of stored)historyById.set(h.record,h);
  const status=document.querySelector('#model-status');
  status.hidden=failed||modelReady;
  status.textContent=t('模型未就绪');
@@ -322,7 +369,7 @@ async function historyRows(){
  if(failed){listError(output);return;}
  output.innerHTML=table([t('称重时间'),t('设备'),t('人员'),t('桶容量'),t('垃圾类型'),t('毛重（kg）'),t('皮重（kg）'),t('净重（kg）'),t('实拍图'),t('操作')],
  rows.map(h=>[h.time,identityCell(h.name,h.device),esc(h.person),h.bin?esc(h.bin):t(h.pending),h.waste?esc(h.waste):t(h.pending),h.kg.toFixed(3),h.tare==null?(h.bin?t('待录入皮重'):'—'):'<span title="'+esc(h.bin)+'">'+(h.tare/1000).toFixed(3)+'</span>',h.net==null?'—':(h.net/1000).toFixed(3),
- '<button class="capture-thumb" data-record="'+esc(h.record)+'" aria-label="'+t('查看实拍图')+'"><img loading="lazy" decoding="async" src="/preview/events/'+encodeURIComponent(h.record)+'/photo" alt="'+t('实拍图')+'"></button>','<button class="quiet-action correct-action" data-correct="'+esc(h.record)+'"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 5 4 4M4 20l4-1 12-12a2.8 2.8 0 0 0-4-4L4 15z"/></svg>'+t('纠正')+'</button>']),Array.from(f.values()).some(value=>String(value).trim()));
+ '<button class="capture-thumb" data-record="'+esc(h.record)+'" aria-label="'+t('查看实拍图')+'"><img loading="lazy" decoding="async" src="/preview/events/'+encodeURIComponent(h.record)+'/photo" alt="'+t('实拍图')+'"></button>',historyActions(h.record)]),Array.from(f.values()).some(value=>String(value).trim()));
 
 }
 nav.onclick=e=>{const item=e.target.closest('[data-page]');if(item){page=Number(item.dataset.page);notice.textContent='';render();}};
@@ -552,8 +599,15 @@ content.onclick=async e=>{
    toggle.innerHTML=passwordIcon(reveal);
    return;
  }
- if(e.target.dataset.correct){
-   const id=e.target.dataset.correct, state=corrections.get(id);
+ const removeRecord=e.target.closest('[data-delete-record]');
+ if(removeRecord && viewer?.admin){
+   const row=historyById.get(removeRecord.dataset.deleteRecord);
+   if(row)confirmRecordDeletion(row);
+   return;
+ }
+ const correctButton=e.target.closest('[data-correct]');
+ if(correctButton){
+   const id=correctButton.dataset.correct, state=historyById.get(id).edit;
    const dialog=document.createElement('dialog');
    function select(name,label,values,current,display){
      const options=(current?'':'<option value="">'+t('待识别')+'</option>')+
