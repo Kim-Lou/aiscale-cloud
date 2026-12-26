@@ -1,5 +1,7 @@
 import { deleteDevicePairing, issueDevicePairing } from './device-pairing.js';
 import { correctEvent } from './correct-event.js';
+import { historyPage } from './weighing-history.js';
+import { handleExport } from './weighing-export.js';
 import { deleteEvent } from './delete-event.js';
 import { manageBinCatalog } from './bin-catalog.js';
 import { wasteTypes } from '../config/waste-types.js';
@@ -65,6 +67,10 @@ export function createPreview(pool, adminOrigin = '') {
       if(req.url==='/preview/devices'){req.url='/manage/devices';if(req.method!=='GET')throw new HttpError(405,'method');}
       await manage(pool,req,reply,user);return true;
     }
+    if (req.url.startsWith('/preview/events/export')) {
+      await handleExport(pool, user, req, res, reply);
+      return true;
+    }
     const match = recordPath.exec(req.url);
     const action = match?.[2]?.toLowerCase();
     if (action === 'correction' || action === 'delete') {
@@ -76,19 +82,10 @@ export function createPreview(pool, adminOrigin = '') {
     if(req.method!=='GET')return false;
     if (req.url.split('?')[0] === '/preview/events') {
       const params=new URL(req.url,'http://localhost').searchParams;
-      const { rows } = await pool.query(`
-        SELECT d.name,e.record_id, j.state AS classification_state, e.station_id, device_id, user_id, metadata->>'person_name' AS person_name, weighed_at, (metadata->>'weighed_offset_minutes')::integer AS weighed_offset_minutes, weight_g,e.waste_type,recognized_bin AS bin_type,tare_g,net_g
-        FROM weighing_events e JOIN devices d ON d.id=e.device_id LEFT JOIN classification_jobs j ON j.record_id=e.record_id
-        WHERE e.deleted_at IS NULL
-          AND (strpos(lower(d.name),lower($1))>0 OR strpos(lower(d.id),lower($1))>0)
-          AND ($2::timestamptz IS NULL OR weighed_at >= $2) AND ($3::timestamptz IS NULL OR weighed_at < $3)
-          AND ($4::text IS NULL OR EXISTS(SELECT 1 FROM site_account_access x WHERE x.user_id=$4 AND x.station_id=e.station_id))
-          AND (strpos(lower(e.user_id),lower($5))>0 OR strpos(lower(e.metadata->>'person_name'),lower($5))>0)
-        ORDER BY weighed_at DESC, e.record_id DESC LIMIT 100
-      `,[params.get('q')||'',params.get('start')||null,params.get('end')||null,user.admin?null:user.id,params.get('person')||'']);
+      const page = await historyPage(pool, user, params);
       const health = await pool.query("SELECT EXISTS(SELECT 1 FROM classifier_health WHERE ready AND seen_at>now()-interval '1 minute') AS ready");
       const bins = await pool.query('SELECT id FROM bin_types ORDER BY length(id),id');
-      reply(200, { records: rows, modelReady:health.rows[0].ready, wasteTypes, binTypes:bins.rows.map(row=>row.id) });
+      reply(200, { ...page, modelReady:health.rows[0].ready, wasteTypes, binTypes:bins.rows.map(row=>row.id) });
       return true;
     }
     if (!match) return false;

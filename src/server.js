@@ -28,7 +28,7 @@ export function makeServer(pool, { preview = false, adminOrigin = '' } = {}) {
     try {
       if (servePreview && await servePreview(req, res, reply)) return;
       if (req.method === 'GET' && req.url === '/healthz') {
-        await pool.query('SELECT 1 FROM schema_migrations WHERE version = 20').then(({ rowCount }) => {
+        await pool.query('SELECT 1 FROM schema_migrations WHERE version = 21').then(({ rowCount }) => {
           if (!rowCount) throw new Error('schema not migrated');
         });
         reply(200, { status: 'ok' });
@@ -131,8 +131,9 @@ export function makeServer(pool, { preview = false, adminOrigin = '' } = {}) {
     } catch (error) {
       req.resume();
       if (res.destroyed) return;
+      if (res.headersSent) return res.destroy();
       if (error instanceof HttpError) {
-        if (error.status === 409) console.warn('weighing_event_content_conflict');
+        if (error.message === 'event_content_conflict') console.warn('weighing_event_content_conflict');
         reply(error.status, { error: error.message });
       } else {
         console.error('weighing_service_failure', error.code ?? error.name);

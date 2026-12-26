@@ -17,7 +17,10 @@ async function loadSession(){
 }
 async function api(url,options){
  const r=await fetch(url,options);
- if(r.status===401){viewer=null;render();}
+ if(r.status===401){
+   viewer=null;render();
+   if(url.startsWith('/preview/events'))notice.textContent=t('登录已过期，请重新登录');
+ }
  return r;
 }
 
@@ -169,7 +172,7 @@ async function listRows(){
    }
  }
 }
-function render(){
+function render({deferHistory=false}={}){
  historyById.clear();
  document.documentElement.lang=locale;
  document.title=t('AIScale 云平台');
@@ -202,9 +205,12 @@ function render(){
      '<input name="start" type="datetime-local" aria-label="'+t('开始时间')+'"><span aria-hidden="true">–</span>'+
      '<input name="end" type="datetime-local" aria-label="'+t('结束时间（不含）')+'" title="'+t('结束时间（不含）')+'"></fieldset>'+
      '<div class="filter-actions"><button class="primary">'+t('查询')+'</button><button type="reset" class="quiet-action">'+t('重置')+'</button></div>'+
-     '</form><div id="results" class="history-results"></div>';historyRows();
+     '</form><div id="results" class="history-results"></div>';
+   if(!deferHistory)searchHistory();
  }
- const filter=document.querySelector('#search,#filter');filter.onreset=()=>queueMicrotask(()=>page===4?historyRows():listRows());
+ const filter=document.querySelector('#search,#filter');
+ // The reset event fires before the browser restores the default field values.
+ filter.onreset=page===4?()=>setTimeout(()=>{if(filter.isConnected)searchHistory();},0):()=>queueMicrotask(()=>listRows());
 }
 Object.assign(english, {
  '料桶规格':'Bin type','新增桶型':'Add bin type','编辑桶型':'Edit bin type',
@@ -342,35 +348,259 @@ function formatWeighedAt(value, offset){
  const pad=n=>String(n).padStart(2,'0');
  return local+' UTC'+(minutes<0?'-':'+')+pad(Math.floor(absolute/60))+':'+pad(absolute%60);
 }
+Object.assign(english,{
+ '上一页':'Previous','下一页':'Next','全选本页':'Select all on this page','选择记录':'Select record',
+ '导出本页':'Export page','导出已选':'Export selected','导出历史':'Export history','暂无图片':'No photo'
+});
+function historyPager(kind,index,count,hasNext){
+ const label=locale==='en'?'Page '+index+' · '+count+' '+(count===1?'record':'records'):'第 '+index+' 页 · '+count+' 条';
+ return '<div class="history-pages"><button data-'+kind+'-prev '+(index===1?'disabled':'')+'>'+t('上一页')+'</button>'+
+   '<span role="status">'+label+'</span><button data-'+kind+'-next '+(hasNext?'':'disabled')+'>'+t('下一页')+'</button></div>';
+}
+// Only a submitted search changes the filter used by paging, retry and refresh.
+let historyParams;
+const historyCursors=[];
+function searchHistory(){
+ const f=new FormData(document.querySelector('#filter')), start=f.get('start'), end=f.get('end');
+ if(start&&end&&start>=end){
+   queryNumber++;
+   historyById.clear();
+   document.querySelector('#results').replaceChildren();
+   notice.textContent=t('结束时间须晚于开始时间');
+   return;
+ }
+ notice.textContent='';
+ historyParams=new URLSearchParams({q:f.get('name').trim(),person:f.get('person').trim()});
+ if(start)historyParams.set('start',new Date(start).toISOString());
+ if(end)historyParams.set('end',new Date(end).toISOString());
+ historyCursors.length=0;
+ return historyRows();
+}
 async function historyRows(){
  const query = ++queryNumber;
  const output = document.querySelector('#results');
- const f=new FormData(document.querySelector('#filter'));const start=f.get('start'),end=f.get('end');
- if(start&&end&&start>=end){results.innerHTML='';notice.textContent=t('结束时间须晚于开始时间');return;}
- let stored = [], failed = false, modelReady=false;
+ output.replaceChildren();
+ historyById.clear();
+ let stored = [], failed = false, modelReady=false, nextCursor;
+ const params=new URLSearchParams(historyParams);
+ if(historyCursors.length)params.set('cursor',historyCursors.at(-1));
  try {
-   const params=new URLSearchParams({q:f.get('name').trim(),person:f.get('person').trim()});
-   if(start)params.set('start',new Date(start).toISOString());
-   if(end)params.set('end',new Date(end).toISOString());
    const response = await api('/preview/events?'+params, {cache:'no-store'});
    if (!response.ok) throw Error();
    const data = await response.json();
+   nextCursor=data.nextCursor;
    modelReady=data.modelReady;
-   stored = data.records.map(r=>({time:formatWeighedAt(r.weighed_at,r.weighed_offset_minutes),name:r.name||'—',device:r.device_id,person:r.person_name||r.user_id,
+   stored = data.records.map(r=>({time:formatWeighedAt(r.weighed_at,r.weighed_offset_minutes),name:r.name||'—',device:r.device_id,person:r.person_name||r.user_id,hasPhoto:r.has_photo!==false,
      pending:r.classification_state==='failed'?'识别失败':'待识别',kg:r.weight_g/1000,tare:r.tare_g,net:r.net_g,edit:{bin:r.bin_type,waste:r.waste_type,bins:data.binTypes,types:data.wasteTypes},bin:r.bin_type,waste:data.wasteTypes?.[r.waste_type]?.[locale]||r.waste_type,record:r.record_id}));
  } catch { failed = true; }
  if(query!==queryNumber || !output.isConnected)return;
- historyById.clear();
  for(const h of stored)historyById.set(h.record,h);
  const status=document.querySelector('#model-status');
  status.hidden=failed||modelReady;
  status.textContent=t('模型未就绪');
  const rows=stored;
  if(failed){listError(output);return;}
- output.innerHTML=table([t('称重时间'),t('设备'),t('人员'),t('桶容量'),t('垃圾类型'),t('毛重（kg）'),t('皮重（kg）'),t('净重（kg）'),t('实拍图'),t('操作')],
- rows.map(h=>[h.time,identityCell(h.name,h.device),esc(h.person),h.bin?esc(h.bin):t(h.pending),h.waste?esc(h.waste):t(h.pending),h.kg.toFixed(3),h.tare==null?(h.bin?t('待录入皮重'):'—'):'<span title="'+esc(h.bin)+'">'+(h.tare/1000).toFixed(3)+'</span>',h.net==null?'—':(h.net/1000).toFixed(3),
- '<button class="capture-thumb" data-record="'+esc(h.record)+'" aria-label="'+t('查看实拍图')+'"><img loading="lazy" decoding="async" src="/preview/events/'+encodeURIComponent(h.record)+'/photo" alt="'+t('实拍图')+'"></button>',historyActions(h.record)]),Array.from(f.values()).some(value=>String(value).trim()));
-
+ const selectAll='<input type="checkbox" data-history-all aria-label="'+t('全选本页')+'" '+(rows.length?'':'disabled')+'>';
+ output.innerHTML='<div class="history-tools">'+historyPager('history',historyCursors.length+1,rows.length,nextCursor)+
+   '<div class="history-exports"><button data-export-history>'+t('导出历史')+'</button><button data-export '+(rows.length?'':'disabled')+'>'+t('导出本页')+'</button></div></div>'+
+   table([selectAll,t('称重时间'),t('设备'),t('人员'),t('桶容量'),t('垃圾类型'),t('毛重（kg）'),t('皮重（kg）'),t('净重（kg）'),t('实拍图'),t('操作')],
+ rows.map(h=>['<input type="checkbox" data-history-pick="'+esc(h.record)+'" aria-label="'+t('选择记录')+' '+esc(h.time)+' '+esc(h.device)+'">',
+ h.time,identityCell(h.name,h.device),esc(h.person),h.bin?esc(h.bin):t(h.pending),h.waste?esc(h.waste):t(h.pending),h.kg.toFixed(3),h.tare==null?(h.bin?t('待录入皮重'):'—'):'<span title="'+esc(h.bin)+'">'+(h.tare/1000).toFixed(3)+'</span>',h.net==null?'—':(h.net/1000).toFixed(3),
+ h.hasPhoto?'<button class="capture-thumb" data-record="'+esc(h.record)+'" aria-label="'+t('查看实拍图')+'"><img loading="lazy" decoding="async" src="/preview/events/'+encodeURIComponent(h.record)+'/photo" alt="'+t('实拍图')+'"></button>':t('暂无图片'),historyActions(h.record)]),Array.from(historyParams.values()).some(Boolean));
+ function changePage(next){
+   if(next)historyCursors.push(nextCursor);else historyCursors.pop();
+   notice.textContent='';
+   if(output.getBoundingClientRect().top<0)output.scrollIntoView();
+   historyRows();
+ }
+ output.querySelector('[data-history-prev]').onclick=()=>changePage(false);
+ output.querySelector('[data-history-next]').onclick=()=>changePage(true);
+ const all=output.querySelector('[data-history-all]'), picks=[...output.querySelectorAll('[data-history-pick]')];
+ const selected=()=>picks.filter(input=>input.checked).map(input=>input.dataset.historyPick);
+ const open=output.querySelector('[data-export]');
+ output.querySelector('table').onchange=event=>{
+   if(event.target===all)for(const input of picks)input.checked=all.checked;
+   const count=selected().length;
+   all.checked=count===rows.length;
+   all.indeterminate=count>0&&!all.checked;
+   open.textContent=count?t('导出已选')+' ('+count+')':t('导出本页');
+ };
+ open.onclick=()=>openHistoryExport(rows.map(h=>h.record),selected(),params.toString());
+ output.querySelector('[data-export-history]').onclick=showExportHistory;
+}
+Object.assign(english,{
+ '导出称重历史':'Export records','导出范围':'Scope','本页全部':'This page','本页已选':'Selected on this page',
+ '导出格式':'Format','实拍图（JPG，ZIP）':'Photos (JPG in ZIP)','数据和实拍图（ZIP）':'Data and photos (ZIP)',
+ '包含 Excel、CSV 和 JPG。':'Includes Excel, CSV and JPG files.',
+ '仅导出当前页，每次最多 100 条。含图 ZIP 的照片总量上限为 100 MiB。':'Export up to 100 records from this page. ZIP files can include up to 100 MiB of photos.',
+ '记录数':'Records','照片数':'Photos','照片总大小':'Photo size','预计文件大小':'Estimated file size','缺图记录':'Missing photos',
+ '压缩包将附缺图清单 Missing_Photos.csv。':'The ZIP will include Missing_Photos.csv listing records without photos.',
+ '正在统计…':'Checking records…','正在生成文件…':'Preparing file…','下载':'Download','下载 JPG':'Download JPG',
+ '登录已过期，请重新登录':'Session expired. Please sign in again.',
+ '没有可导出的记录':'No records to export.','没有可导出的照片':'No photos to export.',
+ '照片总量超过 100 MiB，请减少勾选数量。':'Photos exceed 100 MiB. Select fewer records.',
+ '每次最多导出 100 条，请减少勾选数量。':'Select up to 100 records per export.',
+ '部分记录已不可用，请刷新本页。':'Some records are unavailable. Refresh this page.',
+ '记录已变化，请重新核对导出预览。':'Records have changed. Check the updated preview before downloading.',
+ '请稍后重试':'Please try again later.','导出失败，请重试':'Export failed. Please try again.',
+ '刷新本页':'Refresh page','重新预览':'Refresh preview'
+});
+const historyFormats={xlsx:'Excel (.xlsx)',csv:'CSV',photos:'实拍图（JPG，ZIP）',bundle:'数据和实拍图（ZIP）'};
+function exportSize(bytes){
+ if(bytes==null)return '—';
+ if(bytes<1024)return bytes+' B';
+ return bytes<1048576?(bytes/1024).toFixed(1)+' KiB':(bytes/1048576).toFixed(1)+' MiB';
+}
+function exportMessage(code){
+ const messages={
+   empty:'没有可导出的记录',no_photos:'没有可导出的照片',photo_not_found:'没有可导出的照片',
+   export_too_large:'每次最多导出 100 条，请减少勾选数量。',photo_limit:'照片总量超过 100 MiB，请减少勾选数量。',
+   record_not_found:'部分记录已不可用，请刷新本页。',records_changed:'记录已变化，请重新核对导出预览。'
+ };
+ return code==='busy'?t('请求过于频繁')+' · '+t('请稍后重试'):t(messages[code]||'导出失败，请重试');
+}
+async function exportRequest(body,preview,signal){
+ const response=await api('/preview/events/export'+(preview?'/preview':''),{
+   method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal
+ });
+ if(response.ok)return response;
+ const {error}=await response.json().catch(()=>({}));
+ const fallback={404:'record_not_found',409:'records_changed',413:'photo_limit',429:'busy'};
+ throw Error(response.status===429?'busy':error||fallback[response.status]);
+}
+async function downloadHistoryFile(body,signal){
+ const response=await exportRequest(body,false,signal);
+ const blob=await response.blob();
+ if(signal.aborted)return;
+ const link=document.createElement('a');
+ link.href=URL.createObjectURL(blob);
+ const extension=['photos','bundle'].includes(body.format)?'zip':body.format;
+ link.download=response.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/i)?.[1]||'AIScale.'+extension;
+ document.body.append(link);
+ link.click();
+ link.remove();
+ setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+}
+function openHistoryExport(ids,selected,page){
+ const dialog=document.createElement('dialog');
+ dialog.setAttribute('aria-labelledby','export-title');
+ dialog.innerHTML='<h2 id="export-title">'+t('导出称重历史')+'</h2>'+
+   '<label>'+t('导出范围')+'<select id="export-scope"><option value="page">'+t('本页全部')+' ('+ids.length+')</option>'+
+   '<option value="selected" '+(selected.length?'selected':'disabled')+'>'+t('本页已选')+' ('+selected.length+')</option></select></label>'+
+   '<label>'+t('导出格式')+'<select id="export-format">'+Object.entries(historyFormats).map(([value,label])=>'<option value="'+value+'">'+t(label)+'</option>').join('')+'</select></label>'+
+   '<p class="export-limits">'+t('仅导出当前页，每次最多 100 条。含图 ZIP 的照片总量上限为 100 MiB。')+'</p>'+
+   '<div id="export-summary" role="status"></div><p role="alert"></p>'+
+   '<footer><button data-dismiss>'+t('取消')+'</button><button data-export-retry hidden></button>'+
+   '<button class="primary" data-export-download disabled>'+t('下载')+'</button></footer>';
+ const scope=dialog.querySelector('#export-scope'),format=dialog.querySelector('#export-format');
+ const summary=dialog.querySelector('#export-summary'),error=dialog.querySelector('[role=alert]');
+ const retry=dialog.querySelector('[data-export-retry]'),download=dialog.querySelector('[data-export-download]');
+ let controller,request;
+ function showFailure(code){
+   error.textContent=exportMessage(code);
+   download.disabled=true;
+   const refresh=code==='record_not_found';
+   retry.hidden=['empty','no_photos','photo_limit','export_too_large'].includes(code);
+   retry.textContent=t(refresh?'刷新本页':'重新预览');
+   retry.onclick=refresh?()=>{dialog.close();historyRows();}:preview;
+ }
+ async function preview(){
+   controller?.abort();
+   controller=new AbortController();
+   const {signal}=controller;
+   request=null;
+   retry.hidden=download.disabled=true;
+   error.textContent='';
+   summary.textContent=t('正在统计…');
+   const body={locale,page,format:format.value,ids:scope.value==='selected'?selected:ids};
+   try{
+     const response=await exportRequest(body,true,signal);
+     const data=await response.json();
+     if(signal.aborted||!dialog.open)return;
+     const withPhotos=['photos','bundle'].includes(body.format);
+     const missing=data.count-data.photoCount;
+     const details=[['记录数',data.count],['照片数',data.photoCount]];
+     if(missing)details.push(['缺图记录',missing]);
+     if(withPhotos)details.push(['照片总大小',exportSize(data.photoBytes)]);
+     details.push(['预计文件大小',exportSize(data.estimatedBytes)]);
+     summary.innerHTML='<dl class="record-summary">'+details.map(([key,value])=>'<dt>'+t(key)+'</dt><dd>'+esc(value)+'</dd>').join('')+'</dl>';
+     if(data.problem){showFailure(data.problem);return;}
+     if(body.format==='bundle')summary.insertAdjacentHTML('beforeend','<p>'+t('包含 Excel、CSV 和 JPG。')+'</p>');
+     if(withPhotos&&missing)summary.insertAdjacentHTML('beforeend','<p>'+t('压缩包将附缺图清单 Missing_Photos.csv。')+'</p>');
+     request={...body,snapshot:data.snapshot};
+     download.disabled=false;
+   }catch(err){
+     if(signal.aborted||!dialog.open)return;
+     summary.textContent='';
+     showFailure(err.message);
+   }
+ }
+ download.onclick=async()=>{
+   if(!request||download.disabled)return;
+   format.disabled=scope.disabled=download.disabled=true;
+   download.textContent=t('正在生成文件…');
+   try{
+     await downloadHistoryFile(request,controller.signal);
+     dialog.close();
+   }catch(err){
+     if(dialog.open)showFailure(err.message);
+   }finally{
+     format.disabled=scope.disabled=false;
+     download.textContent=t('下载');
+   }
+ };
+ scope.onchange=format.onchange=preview;
+ dialog.querySelector('[data-dismiss]').onclick=()=>dialog.close();
+ dialog.onclose=()=>{controller?.abort();dialog.remove();};
+ content.append(dialog);
+ dialog.showModal();
+ preview();
+}
+Object.assign(english,{
+ '显示所有账号的导出记录。':'Showing exports by all accounts.','仅显示当前账号的导出记录。':'Showing exports by this account.',
+ '历史仅供查看，无法重新下载。':'Files cannot be downloaded again from this log.',
+ '导出时间':'Exported at','文件名':'File name','格式':'Format','文件大小':'File size','操作人':'Exported by','结果':'Result',
+ '处理中':'In progress','成功':'Success','失败':'Failed','已中断':'Interrupted','正在加载…':'Loading…',
+ '导出历史加载失败':'Could not load export history.'
+});
+function showExportHistory(){
+ const dialog=document.createElement('dialog');
+ dialog.className='export-history';
+ dialog.setAttribute('aria-labelledby','export-history-title');
+ dialog.innerHTML='<h2 id="export-history-title">'+t('导出历史')+'</h2>'+
+   '<p>'+t(viewer.admin?'显示所有账号的导出记录。':'仅显示当前账号的导出记录。')+' '+t('历史仅供查看，无法重新下载。')+'</p>'+
+   '<div id="export-history-results"></div><footer><button>'+t('关闭')+'</button></footer>';
+ const output=dialog.querySelector('#export-history-results'),cursors=[];
+ const controller=new AbortController();
+ const labels={started:'处理中',success:'成功',failed:'失败',interrupted:'已中断'};
+ const formats={xlsx:'Excel',csv:'CSV',photos:'JPG · ZIP',bundle:'Excel + CSV + JPG · ZIP',jpg:'JPG'};
+ async function loadPage(){
+   output.textContent=t('正在加载…');
+   const query=cursors.length?'?cursor='+encodeURIComponent(cursors.at(-1)):'';
+   try{
+     const response=await api('/preview/events/export/history'+query,{cache:'no-store',signal:controller.signal});
+     if(!response.ok)throw Error();
+     const {items,nextCursor}=await response.json();
+     if(!dialog.open)return;
+     const headers=[t('导出时间')+' · '+t('浏览器时区'),t('文件名'),t('格式'),t('记录数'),t('照片数'),t('文件大小'),t('操作人'),t('结果')];
+     const rows=items.map(item=>[new Date(item.created_at).toLocaleString(locale),esc(item.filename||'—'),
+       formats[item.format]||'—',esc(item.record_count??'—'),esc(item.photo_count??'—'),exportSize(item.byte_count),
+       esc(item.actor),t(labels[item.status]||'—')]);
+     output.innerHTML=historyPager('log',cursors.length+1,rows.length,nextCursor)+table(headers,rows,false);
+     output.querySelectorAll('tbody td').forEach(cell=>cell.dataset.label=headers[cell.cellIndex]);
+     output.querySelector('[data-log-prev]').onclick=()=>{cursors.pop();loadPage();};
+     output.querySelector('[data-log-next]').onclick=()=>{cursors.push(nextCursor);loadPage();};
+   }catch{
+     if(!dialog.open)return;
+     output.innerHTML='<div class="list-error"><span role="alert">'+t('导出历史加载失败')+'</span><button data-log-retry>'+t('重新加载')+'</button></div>';
+     output.querySelector('[data-log-retry]').onclick=loadPage;
+   }
+ }
+ dialog.querySelector('footer button').onclick=()=>dialog.close();
+ dialog.onclose=()=>{controller.abort();dialog.remove();};
+ content.append(dialog);
+ dialog.showModal();
+ loadPage();
 }
 nav.onclick=e=>{const item=e.target.closest('[data-page]');if(item){page=Number(item.dataset.page);notice.textContent='';render();}};
 Object.assign(english,{'登记二维码':'Register QR code','登记卡片':'Register card','管理绑定':'Manage devices','操作':'Actions','取消':'Cancel'});
@@ -643,17 +873,35 @@ content.onclick=async e=>{
  if(photoButton){
    const id=photoButton.dataset.record;
    const path='/preview/events/'+encodeURIComponent(id);
+   photoButton.disabled=true;
    try {
      const response=await api(path);
+     if(!photoButton.isConnected)return;
+     if(response.status===404){notice.textContent=exportMessage('record_not_found');return;}
      if(!response.ok)throw Error();
      const r=await response.json();
+     if(!photoButton.isConnected)return;
      const dialog=document.createElement('dialog');
      dialog.className='photo-preview';
      dialog.setAttribute('aria-labelledby','photo-title');
-     dialog.innerHTML='<h2 id="photo-title">'+t('实拍图')+'</h2><p>'+t('记录编号')+' '+esc(id)+'</p><p>'+t('事件编号')+' '+esc(r.metadata.event_id)+'</p><img src="'+path+'/photo" alt="'+t('称重照片')+'"><footer><button>'+t('关闭')+'</button></footer>';
-     document.body.append(dialog);dialog.querySelector('button').onclick=()=>dialog.close();
-     dialog.onclose=()=>dialog.remove();dialog.showModal();
-   } catch {notice.textContent=t('数据库记录加载失败');}
+     dialog.innerHTML='<h2 id="photo-title">'+t('实拍图')+'</h2><p>'+t('记录编号')+' '+esc(id)+'</p><p>'+t('事件编号')+' '+esc(r.metadata.event_id)+'</p>'+
+       '<img src="'+path+'/photo" alt="'+t('称重照片')+'"><p role="alert"></p>'+
+       '<footer><button>'+t('关闭')+'</button><button data-download-jpg class="primary">'+t('下载 JPG')+'</button></footer>';
+     const download=dialog.querySelector('[data-download-jpg]'),error=dialog.querySelector('[role=alert]');
+     const controller=new AbortController();
+     download.onclick=async()=>{
+       download.disabled=true;
+       error.textContent='';
+       try{
+         await downloadHistoryFile({format:'jpg',locale,ids:[id]},controller.signal);
+       }catch(err){error.textContent=exportMessage(err.message);}
+       finally{download.disabled=false;}
+     };
+     dialog.querySelector('img').onerror=()=>{error.textContent=t('图片加载失败');};
+     content.append(dialog);dialog.querySelector('button').onclick=()=>dialog.close();
+     dialog.onclose=()=>{controller.abort();dialog.remove();};dialog.showModal();
+   } catch {if(photoButton.isConnected)notice.textContent=t('数据库记录加载失败');}
+   finally{photoButton.disabled=false;}
    return;
  }
 };
@@ -661,7 +909,7 @@ content.onsubmit=async e=>{
  e.preventDefault();notice.textContent='';
  const f=e.target;
  const formId=f.getAttribute('id');
- if(formId==='filter')return historyRows();
+ if(formId==='filter')return searchHistory();
  if(formId==='search')return listRows();
  const data=Object.fromEntries(new FormData(f));
  if(formId==='login'){
@@ -698,14 +946,14 @@ languagePicker.onclick=event=>{
  locale=next;
  localStorage.setItem('aiscale-cloud-language',locale);
  notice.textContent='';
- render();
+ render({deferHistory:true});
  if(loginValues){
    const fields=document.querySelector('#login').elements;
    fields.namedItem('id').value=loginValues.get('id');fields.password.value=loginValues.get('password');
    return;
  }
  content.querySelectorAll('[role=search] input').forEach((field,index)=>{field.value=values[index];});
- if(page===4)historyRows();else listRows();
+ if(page===4)searchHistory();else listRows();
 };
  signout.onclick=async()=>{
    const response=await fetch('/auth/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});

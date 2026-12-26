@@ -101,6 +101,10 @@ export async function migrate(pool) {
       await client.query(await readFile(new URL('../migrations/020_weighing_event_deletion.sql', import.meta.url), 'utf8'));
       await client.query('INSERT INTO schema_migrations VALUES (20)');
     }
+    if (!(await client.query('SELECT 1 FROM schema_migrations WHERE version=21')).rowCount) {
+      await client.query(await readFile(new URL('../migrations/021_weighing_export_audit.sql', import.meta.url), 'utf8'));
+      await client.query('INSERT INTO schema_migrations VALUES (21)');
+    }
     await client.query('INSERT INTO waste_types(id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING',
       [Object.keys(wasteTypes)]);
     await client.query('COMMIT');
